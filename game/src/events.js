@@ -1,105 +1,104 @@
+/* Ashenvale — events.js (Builder B)
+ * A random world event every 35-60 s (world.eventT counts down),
+ * never twice in a row. Ten events; day-gated ones (cold snap
+ * day 4+, ashfall day 3+) are only picked once their day arrives.
+ * Timed events set world.eventTimer; AV_stepEvents clears
+ * world.eventName when the timer runs out (world.js decrements
+ * eventTimer before calling this).
+ */
 'use strict';
-/* Cinderhollow — events.js (builder B)
-   Timed random events, every 35–60s, never repeating the last event.
-   Each event logs to world.log (max 6, newest first) and sets a hint.
-   NOTE on 'fishrun': this file sets world.fishRun for 30s; the doubled
-   pond yield itself lives in builder A's chResolveSwing (player.js),
-   which does not currently read world.fishRun — see report. The flag,
-   timer and log/hint behaviour here are complete either way. */
 
-function chStepEvents(world, dt) {
-  if (world.paused || world.over || world.victory) { return; }
-  if (typeof world.eventTimer !== 'number') { world.eventTimer = 40; }
-  if (typeof world.fishRunTimer !== 'number') { world.fishRunTimer = 0; }
-  if (world.fishRun) {
-    world.fishRunTimer -= dt;
-    if (world.fishRunTimer <= 0) {
-      world.fishRun = false;
-      world.fishRunTimer = 0;
-    }
+var AV_EVENTS = [
+  { id: 'surge',    name: 'Wolf-pack surge',  desc: 'Two more wolves close in!' },
+  { id: 'fishrun',  name: 'Fish run',         desc: 'The ponds boil with fish for 30 s!' },
+  { id: 'berry',    name: 'Berry bloom',      desc: 'New berry bushes sprout.' },
+  { id: 'herb',     name: 'Herb bloom',       desc: 'New herbs sprout.' },
+  { id: 'ashfall',  name: 'Ashfall',          desc: 'Ash falls for 25 s.', day: 3 },
+  { id: 'coldsnap', name: 'Cold snap',        desc: 'A blizzard grips the hollow for 20 s.', day: 4 },
+  { id: 'embershower', name: 'Ember shower',  desc: 'Fresh flint glitters in the ash.' },
+  { id: 'mushroom', name: 'Mushroom bloom',   desc: 'New mushrooms sprout.' },
+  { id: 'warmwind', name: 'Warm wind',        desc: 'A warm wind lifts the chill. (+10 warmth)' },
+  { id: 'deer',     name: 'Deer herd',        desc: 'A deer herd passes — +2 meat.' }
+];
+
+function AV_regrow(world, kind, count, biomeIds) {
+  for (var i = 0; i < count; i++) {
+    var p = AV_pointInBiome(world.rng, AV_pick(world.rng, biomeIds), 50);
+    AV_addResource(world, kind, p.x, p.y);
   }
-  world.eventTimer -= dt;
-  if (world.eventTimer > 0) { return; }
-  world.eventTimer = chRand(world.rng, 35, 60);
-  var cands = [
-    { kind: 'pack', w: 25 },
-    { kind: 'fishrun', w: 20 },
-    { kind: 'bloom', w: 20 },
-    { kind: 'ashfall', w: 15 },
-    { kind: 'herbBloom', w: 10 }
-  ];
-  if ((world.day || 1) >= 4) { cands.push({ kind: 'coldSnap', w: 10 }); }
-  var pool = [];
-  for (var i = 0; i < cands.length; i++) {
-    if (cands[i].kind !== world.lastEvent) { pool.push(cands[i]); }
-  }
-  if (pool.length === 0) { pool = cands; }
-  var total = 0;
-  for (var j = 0; j < pool.length; j++) { total += pool[j].w; }
-  var roll = chRand(world.rng, 0, total);
-  var pick = pool[0].kind;
-  for (var k = 0; k < pool.length; k++) {
-    roll -= pool[k].w;
-    if (roll <= 0) { pick = pool[k].kind; break; }
-  }
-  chTriggerEvent(world, pick);
 }
 
-function chTriggerEvent(world, kind) {
-  world.lastEvent = kind;
-  var msg = '';
-  var i;
-  var n;
-  if (kind === 'pack') {
-    if (world.time >= CH_NIGHT_START) {
-      for (i = 0; i < 2; i++) {
-        var pos = chSpawnPosNear(world, 380, 560);
-        world.wolves.push(chMakeWolf(world, pos.x, pos.y, false));
+function AV_fireEvent(world, ev) {
+  world.lastEvent = ev.id;
+  world.eventName = ev.name;
+  switch (ev.id) {
+    case 'surge':
+      if (typeof AV_spawnWolf === 'function') {
+        AV_spawnWolf(world, false);
+        AV_spawnWolf(world, false);
       }
-    } else {
-      var bp = chSpawnPosNear(world, 350, 550);
-      world.boars.push(chMakeBoar(world, bp.x, bp.y));
-    }
-    msg = 'Howls on the wind — the pack grows!';
-  } else if (kind === 'fishrun') {
-    world.fishRun = true;
-    world.fishRunTimer = 30;
-    msg = 'The fish are biting — ponds are rich!';
-  } else if (kind === 'bloom') {
-    n = 0;
-    for (i = 0; i < world.resources.length && n < 6; i++) {
-      var r = world.resources[i];
-      if (r.kind === 'bush' && !r.alive) {
-        r.alive = true;
-        r.hp = 1;
-        n++;
-      }
-    }
-    msg = 'Berry bushes burst with fruit!';
-  } else if (kind === 'ashfall') {
-    world.weather = 'ash';
-    world.weatherTimer = 25;
-    msg = 'Ash falls from a grey sky.';
-  } else if (kind === 'coldSnap') {
-    world.weather = 'blizzard';
-    world.weatherTimer = 20;
-    msg = 'A cold snap bites — blizzard!';
-  } else if (kind === 'herbBloom') {
-    n = 0;
-    for (i = 0; i < world.resources.length && n < 5; i++) {
-      var h = world.resources[i];
-      if (h.kind === 'herb' && !h.alive) {
-        h.alive = true;
-        h.hp = 1;
-        n++;
-      }
-    }
-    msg = 'Healing herbs bloom across the Hollow.';
-  } else {
-    msg = 'Something stirs in the Hollow.';
+      world.eventTimer = 8;
+      break;
+    case 'fishrun':
+      world.fishRunT = 30;
+      world.eventTimer = 30;
+      break;
+    case 'berry':
+      AV_growWorld(world); // 6 bushes + 5 herbs, per world.js
+      world.eventTimer = 8;
+      break;
+    case 'herb':
+      AV_regrow(world, 'herb', 5, ['mire', 'mire', 'pine']);
+      world.eventTimer = 8;
+      break;
+    case 'ashfall':
+      world.weather = 'ashfall';
+      world.weatherT = 25;
+      world.eventTimer = 25;
+      break;
+    case 'coldsnap':
+      world.weather = 'blizzard';
+      world.weatherT = 20;
+      world.eventTimer = 20;
+      break;
+    case 'embershower':
+      AV_regrow(world, 'flint', 4, ['ember', 'ember', 'frost']);
+      world.eventTimer = 8;
+      break;
+    case 'mushroom':
+      AV_regrow(world, 'mushroom', 6, ['hollow', 'hollow', 'pine']);
+      world.eventTimer = 8;
+      break;
+    case 'warmwind':
+      world.warmth = AV_clamp(world.warmth + 10, 0, 100);
+      world.weather = 'clear';
+      world.eventTimer = 8;
+      break;
+    case 'deer':
+      world.inv.meat += 2;
+      world.eventTimer = 8;
+      break;
   }
-  if (!world.log) { world.log = []; }
-  world.log.unshift(msg);
-  if (world.log.length > 6) { world.log.length = 6; }
-  if (typeof chSetHint === 'function') { chSetHint(world, msg, 4); }
+  AV_toast(world, ev.name + ' — ' + ev.desc);
+}
+
+function AV_stepEvents(world, dt) {
+  if (world.over || world.paused) return;
+  // Clear a finished event's name (timer is decremented by world.js).
+  if (world.eventTimer <= 0 && world.eventName) world.eventName = '';
+  if (typeof world.eventT !== 'number') world.eventT = 45;
+  world.eventT -= dt;
+  if (world.eventT > 0) return;
+  world.eventT = 35 + world.rng() * 25;
+  // Eligible events: day-gated ones only after their day, and never
+  // the same event twice in a row.
+  var eligible = [];
+  for (var i = 0; i < AV_EVENTS.length; i++) {
+    var ev = AV_EVENTS[i];
+    if (ev.day && world.day < ev.day) continue;
+    if (ev.id === world.lastEvent) continue;
+    eligible.push(ev);
+  }
+  if (eligible.length === 0) return;
+  AV_fireEvent(world, AV_pick(world.rng, eligible));
 }

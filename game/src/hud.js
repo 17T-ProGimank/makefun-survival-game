@@ -1,289 +1,274 @@
+/* Ashenvale — hud.js
+ * All screen-space UI: meter bars, inventory strip, day/time dial,
+ * biome banner, weather label, mission list, toasts, build-mode
+ * overlay, victory / game-over screens, hint line. The craft book
+ * itself is drawn by crafting.js (builder B) via AV_drawCraftBook,
+ * called here through a typeof guard.
+ */
 'use strict';
-/* Cinderhollow — hud.js (builder A)
-   HUD: top bar, meters, inventory strip, missions panel, hint bar,
-   crafting book overlay, title / pause / game-over / victory screens.
-   Clock: a full in-game day maps to 24 clock hours starting 06:00,
-   so time 0 = 06:00, dusk (100) = 22:40, night (110) = 00:20. */
 
-var CH_INV_LABELS = {
-  wood: 'Wood', stone: 'Stone', fiber: 'Fiber', flint: 'Flint',
-  berry: 'Berries', mushroom: 'Mushroom', herb: 'Herb', fish: 'Fish',
-  meat: 'Meat', hide: 'Hide', coal: 'Coal', meal: 'Meal',
-  cookedFish: 'Cooked Fish', salve: 'Salve', bandage: 'Bandage',
-  torch: 'Torch', lantern: 'Lantern', rod: 'Fishing Rod', cloak: 'Cloak',
-  rope: 'Rope', waterskin: 'Waterskin', axe: 'Axe', snare: 'Snare',
-  spikes: 'Spikes', beacon: 'Beacon', flare: 'Flare'
-};
+function AV_drawHUD(world, ctx) {
+  var W = 1280, H = 720;
 
-function chClockText(world) {
-  /* 1 in-game minute = 10 clock minutes, day starts at 06:00. */
-  var total = 360 + Math.floor(world.time) * 10;
-  var hh = Math.floor(total / 60) % 24;
-  var mm = total % 60;
-  return (hh < 10 ? '0' + hh : '' + hh) + ':' + (mm < 10 ? '0' + mm : '' + mm);
-}
+  // --- top bar background ---
+  ctx.fillStyle = 'rgba(10, 12, 8, 0.72)';
+  ctx.fillRect(0, 0, W, 46);
+  ctx.fillStyle = 'rgba(10, 12, 8, 0.55)';
+  ctx.fillRect(0, H - 30, W, 30);
 
-function chWeatherName(world) {
-  var w = world.weather || 'clear';
-  return w.charAt(0).toUpperCase() + w.slice(1);
-}
-
-function chDrawMeter(ctx, x, y, w, label, value, max, color) {
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.fillRect(x, y, w, 26);
-  ctx.fillStyle = '#222222';
-  ctx.fillRect(x + 62, y + 7, w - 68, 12);
-  ctx.fillStyle = color;
-  var frac = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
-  ctx.fillRect(x + 62, y + 7, Math.round((w - 68) * frac), 12);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 13px system-ui, sans-serif';
+  // --- meters: health / hunger / thirst / warmth ---
+  var meters = [
+    { label: 'HP', icon: '♥', color: '#e23b3b', v: world.health },
+    { label: 'Hunger', icon: '🍖', color: '#f28c2e', v: world.hunger },
+    { label: 'Thirst', icon: '💧', color: '#3e9be8', v: world.thirst },
+    { label: 'Warmth', icon: '🔥', color: '#f2b544', v: world.warmth }
+  ];
+  ctx.font = 'bold 13px Verdana, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(label, x + 6, y + 18);
-  ctx.textAlign = 'right';
-  ctx.fillText(String(Math.round(value)), x + w - 6, y + 18);
-  ctx.textAlign = 'left';
-}
-
-function chDrawHud(world, ctx) {
-  ctx.save();
-  if (!world.started) {
-    chDrawTitle(ctx, world);
-    ctx.restore();
-    return;
+  for (var m = 0; m < meters.length; m++) {
+    var x = 14 + m * 190;
+    var mt = meters[m];
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(mt.icon + ' ' + mt.label, x, 18);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.fillRect(x, 24, 130, 10);
+    ctx.fillStyle = mt.color;
+    ctx.fillRect(x, 24, 130 * AV_clamp(mt.v / 100, 0, 1), 10);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '11px Verdana, sans-serif';
+    ctx.fillText(Math.round(mt.v), x + 136, 33);
+    ctx.font = 'bold 13px Verdana, sans-serif';
   }
 
-  /* --- top bar --- */
-  ctx.fillStyle = 'rgba(10,12,10,0.72)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, 46);
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('Day ' + world.day + ' / ' + CH_TOTAL_DAYS, 16, 30);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '18px system-ui, sans-serif';
-  ctx.fillText(chClockText(world), 150, 30);
-  ctx.fillText(chWeatherName(world), 250, 30);
+  // --- day / time dial (top-right of the bar) ---
+  var clock = AV_clockString(world);
+  var isNight = AV_isNight(world);
+  var sunMoon = isNight ? '☾' : (AV_isDusk(world) ? '◐' : '☀');
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#ffd27a';
-  ctx.font = 'bold 18px system-ui, sans-serif';
-  ctx.fillText('Score ' + world.score, CH_CANVAS_W - 16, 30);
+  ctx.fillStyle = '#f2b544';
+  ctx.font = 'bold 17px Verdana, sans-serif';
+  ctx.fillText(sunMoon + '  Day ' + world.day + ' — ' + clock, W - 16, 24);
+  ctx.fillStyle = '#cfc9b8';
+  ctx.font = '12px Verdana, sans-serif';
+  var dayLabel = world.day > AV_CONFIG.DAYS_TO_SURVIVE ? 'Final night' :
+    'Day ' + world.day + ' of ' + AV_CONFIG.DAYS_TO_SURVIVE;
+  ctx.fillText(dayLabel + '  ·  Score ' + world.score, W - 16, 40);
+
+  // --- weather label ---
   ctx.textAlign = 'left';
+  ctx.fillStyle = '#cfc9b8';
+  ctx.font = '13px Verdana, sans-serif';
+  var wLabel = 'Weather: ' + world.weather;
+  if (world.fishRunT > 0) wLabel += '  ·  🐟 Fish run! (' + Math.ceil(world.fishRunT) + 's)';
+  if (world.eventName) wLabel += '  ·  ' + world.eventName;
+  ctx.fillText(wLabel, 14, 66);
 
-  /* --- meters --- */
-  var mw = 210;
-  var warmthColor = world.warmth < 40 ? '#4aa3ff' : '#ff9a3c';
-  chDrawMeter(ctx, 16, 54, mw, 'Health', world.health, CH_HEALTH_MAX,
-    world.health < 30 ? '#e04040' : '#58b368');
-  chDrawMeter(ctx, 16 + mw + 10, 54, mw, 'Hunger', world.hunger, CH_HUNGER_MAX, '#e89a4a');
-  chDrawMeter(ctx, 16 + (mw + 10) * 2, 54, mw, 'Thirst', world.thirst, CH_THIRST_MAX, '#4aa3d8');
-  chDrawMeter(ctx, 16 + (mw + 10) * 3, 54, mw, 'Warmth', world.warmth, CH_WARMTH_MAX, warmthColor);
-
-  /* --- missions panel (right side) --- */
-  var px = CH_CANVAS_W - 264;
-  var py = 96;
-  ctx.fillStyle = 'rgba(10,12,10,0.62)';
-  ctx.fillRect(px, py, 248, 34 + 5 * 26);
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillText('Missions', px + 12, py + 22);
-  ctx.font = '14px system-ui, sans-serif';
-  if (!world.missions || world.missions.length === 0) {
-    ctx.fillStyle = '#cccccc';
-    ctx.fillText('No missions yet.', px + 12, py + 52);
-  } else {
-    for (var mi = 0; mi < Math.min(5, world.missions.length); mi++) {
-      var m = world.missions[mi];
-      var done = !!(m.done || m.completed);
-      ctx.fillStyle = done ? '#7ac98a' : '#ffffff';
-      var title = m.title || m.name || m.id || 'Mission';
-      ctx.fillText((done ? '✓ ' : '○ ') + title, px + 12, py + 52 + mi * 26);
-    }
+  // --- biome banner (on change) ---
+  if (world.biomeBannerT > 0) {
+    var biome = AV_biomeAt(world.player.x, world.player.y);
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = AV_clamp(world.biomeBannerT, 0, 1);
+    ctx.fillStyle = biome.text;
+    ctx.font = 'bold 30px Georgia, serif';
+    ctx.fillText(biome.name, W / 2, 110);
+    ctx.font = 'italic 15px Georgia, serif';
+    ctx.fillStyle = '#e8e4d8';
+    ctx.fillText(AV_biomeHint(biome.id), W / 2, 134);
+    ctx.globalAlpha = 1;
   }
 
-  /* --- inventory strip (bottom-left, only nonzero items) --- */
+  // --- mission list (top-right, under the bar) ---
+  ctx.textAlign = 'left';
+  ctx.font = '13px Verdana, sans-serif';
+  var my = 84;
+  ctx.fillStyle = 'rgba(10, 12, 8, 0.6)';
+  ctx.fillRect(W - 330, 56, 316, 22 + world.missions.length * 20);
+  ctx.fillStyle = '#f2b544';
+  ctx.font = 'bold 13px Verdana, sans-serif';
+  ctx.fillText('MISSIONS', W - 318, 74);
+  ctx.font = '13px Verdana, sans-serif';
+  for (var mi = 0; mi < world.missions.length; mi++) {
+    var ms = world.missions[mi];
+    ctx.fillStyle = ms.done ? '#7be382' : '#e8e4d8';
+    ctx.fillText((ms.done ? '✓ ' : '○ ') + ms.name, W - 318, 94 + mi * 20);
+  }
+
+  // --- inventory strip (bottom) ---
+  AV_drawInventoryStrip(world, ctx, W, H);
+
+  // --- toasts ---
+  ctx.textAlign = 'center';
+  ctx.font = '14px Verdana, sans-serif';
+  for (var t = 0; t < world.toasts.length; t++) {
+    var toast = world.toasts[t];
+    ctx.globalAlpha = AV_clamp(toast.t, 0, 1);
+    ctx.fillStyle = 'rgba(10, 12, 8, 0.75)';
+    var tw = ctx.measureText(toast.text).width + 24;
+    ctx.fillRect(W / 2 - tw / 2, H - 108 - t * 28, tw, 24);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillText(toast.text, W / 2, H - 91 - t * 28);
+  }
+  ctx.globalAlpha = 1;
+
+  // --- hint line ---
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#cfc9b8';
+  ctx.font = '13px Verdana, sans-serif';
+  ctx.fillText(world.hint, W / 2, H - 10);
+
+  // --- build-mode overlay ---
+  if (world.buildMode) AV_drawBuildOverlay(world, ctx, W, H);
+
+  // --- craft book (builder B draws it) ---
+  if (world.bookOpen && typeof AV_drawCraftBook === 'function') {
+    AV_drawCraftBook(world, ctx);
+  } else if (world.bookOpen) {
+    ctx.fillStyle = 'rgba(10, 12, 8, 0.85)';
+    ctx.fillRect(W / 2 - 220, H / 2 - 120, 440, 240);
+    ctx.fillStyle = '#f2b544';
+    ctx.font = 'bold 20px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Craft Book', W / 2, H / 2 - 88);
+    ctx.fillStyle = '#e8e4d8';
+    ctx.font = '14px Verdana, sans-serif';
+    ctx.fillText('Crafting not loaded yet.', W / 2, H / 2 - 50);
+  }
+
+  // --- paused ---
+  if (world.paused && !world.over) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 40px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', W / 2, H / 2);
+    ctx.font = '16px Verdana, sans-serif';
+    ctx.fillText('Press P to resume', W / 2, H / 2 + 34);
+  }
+
+  // --- victory / game over ---
+  if (world.over) AV_drawEndScreen(world, ctx, W, H);
+}
+
+function AV_biomeHint(id) {
+  switch (id) {
+    case 'pine': return 'Tall pines, berries and game.';
+    case 'frost': return 'Cold stone and wolf dens. Keep warm.';
+    case 'mire': return 'Reeds, herbs and still ponds. Drink here.';
+    case 'ember': return 'Flint and coal under an ash-grey sky.';
+    case 'hollow': return 'Mushrooms, wisps… and something with ember antlers.';
+    default: return '';
+  }
+}
+
+// Inventory strip: small coloured icons + counts, only non-zero items
+// plus the key tools even at zero (so the player sees what is missing).
+function AV_drawInventoryStrip(world, ctx, W, H) {
+  var colors = {
+    wood: '#a9713a', stone: '#9a9aa2', fiber: '#c9b458', flint: '#3a3a42',
+    berry: '#e23b3b', mushroom: '#9b5de5', herb: '#7ee081', fish: '#3e9be8',
+    meat: '#c96a5a', hide: '#d8b98a', coal: '#222222', meal: '#f28c2e',
+    cookedFish: '#e8a04a', salve: '#7be382', bandage: '#ffffff', torch: '#ff8c1a',
+    lantern: '#ffd23e', rod: '#8a6a42', cloak: '#7a5a8a', rope: '#c9b458',
+    waterskin: '#3e9be8', axe: '#b9b9c0', knife: '#c0c0c0', spear: '#8a6a42',
+    snare: '#c9b458', spikes: '#b9b9c0', beacon: '#f2b544', flare: '#ff5a1f',
+    jerky: '#a0522d', jam: '#c2185b', tea: '#8a6a42', charm: '#9b7ede',
+    wall: '#8a6a42', farmPlot: '#4a2f1d', rack: '#8a6a42', tower: '#7a5a34'
+  };
+  var alwaysShow = ['axe', 'torch', 'rod', 'waterskin', 'cloak', 'beacon', 'flare'];
   var items = [];
   var keys = Object.keys(world.inv);
-  for (var ki = 0; ki < keys.length; ki++) {
-    var k = keys[ki];
-    if (world.inv[k] > 0) {
-      items.push((CH_INV_LABELS[k] || k) + ' ' + world.inv[k]);
-    }
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (world.inv[k] > 0 || alwaysShow.indexOf(k) >= 0) items.push(k);
   }
-  if (items.length > 0) {
-    ctx.font = '13px system-ui, sans-serif';
-    var perRow = 7;
-    var rows = Math.ceil(items.length / perRow);
-    var stripH = 8 + rows * 20 + 6;
-    ctx.fillStyle = 'rgba(10,12,10,0.62)';
-    ctx.fillRect(12, CH_CANVAS_H - 44 - stripH, 640, stripH);
-    ctx.fillStyle = '#ffffff';
-    for (var ii = 0; ii < items.length; ii++) {
-      var col = ii % perRow;
-      var row = Math.floor(ii / perRow);
-      ctx.fillText(items[ii], 22 + col * 90, CH_CANVAS_H - 44 - stripH + 24 + row * 20);
-    }
+  var x = 14, y = H - 62;
+  ctx.font = '12px Verdana, sans-serif';
+  ctx.textAlign = 'left';
+  for (var j = 0; j < items.length; j++) {
+    var name = items[j];
+    var label = name + ' ×' + world.inv[name];
+    var wpx = ctx.measureText(label).width + 26;
+    if (x + wpx > W - 14) { x = 14; y -= 26; }
+    ctx.fillStyle = 'rgba(10, 12, 8, 0.65)';
+    ctx.fillRect(x, y, wpx, 22);
+    ctx.fillStyle = colors[name] || '#ffffff';
+    ctx.fillRect(x + 4, y + 5, 12, 12);
+    ctx.fillStyle = world.inv[name] > 0 ? '#ffffff' : '#8a8a8a';
+    ctx.fillText(label, x + 20, y + 16);
+    x += wpx + 6;
   }
+}
 
-  /* --- hint bar --- */
-  if (world.hint && world.hintTimer > 0) {
-    ctx.font = 'bold 17px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    var hw = ctx.measureText(world.hint).width + 32;
-    ctx.fillStyle = 'rgba(10,12,10,0.72)';
-    ctx.fillRect((CH_CANVAS_W - hw) / 2, CH_CANVAS_H - 40, hw, 30);
-    ctx.fillStyle = '#ffe9a8';
-    ctx.fillText(world.hint, CH_CANVAS_W / 2, CH_CANVAS_H - 19);
+// Build-mode: grid overlay + placement ghost at the mouse.
+function AV_drawBuildOverlay(world, ctx, W, H) {
+  ctx.fillStyle = 'rgba(242, 181, 68, 0.9)';
+  ctx.font = 'bold 16px Verdana, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('BUILD MODE — placing: ' + world.buildSel + '  (B to exit, 1-7 to choose)',
+    W / 2, 92);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  for (var gx = 0; gx < W; gx += 40) {
+    ctx.beginPath(); ctx.moveTo(gx, 46); ctx.lineTo(gx, H - 70); ctx.stroke();
+  }
+  for (var gy = 46; gy < H - 70; gy += 40) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+  }
+  // Ghost at the mouse position.
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = '#f2b544';
+  ctx.fillRect(world.mouse.x - 20, world.mouse.y - 14, 40, 28);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '12px Verdana, sans-serif';
+  ctx.fillText(world.buildSel, world.mouse.x, world.mouse.y - 20);
+}
+
+// Victory / game-over screen with the score breakdown.
+function AV_drawEndScreen(world, ctx, W, H) {
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  var win = world.victory;
+  ctx.fillStyle = win ? '#f2b544' : '#e23b3b';
+  ctx.font = 'bold 44px Georgia, serif';
+  ctx.fillText(win ? 'THE EMBER BEACON BURNS' : 'ASH DID NOT SURVIVE', W / 2, 150);
+  ctx.fillStyle = '#e8e4d8';
+  ctx.font = 'italic 18px Georgia, serif';
+  ctx.fillText(win
+    ? 'Rescue is coming. Five biomes, one last ember — and you made it.'
+    : world.overReason, W / 2, 190);
+
+  var S = AV_CONFIG.SCORE;
+  var rows = [
+    ['Days survived', S.perDay + ' × ' + world.day, S.perDay * world.day],
+    ['Gathered', S.perGathered + ' × ' + world.gathered, S.perGathered * world.gathered],
+    ['Crafted', S.perCrafted + ' × ' + world.crafted, S.perCrafted * world.crafted],
+    ['Meals cooked', S.perMeal + ' × ' + world.mealsCooked, S.perMeal * world.mealsCooked],
+    ['Fish caught', S.perFish + ' × ' + world.fishCaught, S.perFish * world.fishCaught],
+    ['Wolves repelled', S.perWolfRepelled + ' × ' + world.wolvesRepelled, S.perWolfRepelled * world.wolvesRepelled],
+    ['Boars dodged', S.perBoarDodged + ' × ' + world.boarsDodged, S.perBoarDodged * world.boarsDodged],
+    ['Wisps banished', S.perWispBanished + ' × ' + world.wispsBanished, S.perWispBanished * world.wispsBanished],
+    ['Bears scared', S.perBearScared + ' × ' + world.bearsScared, S.perBearScared * world.bearsScared],
+    ['Missions done', S.perMission + ' × ' + world.missionsDone, S.perMission * world.missionsDone]
+  ];
+  if (win) rows.push(['Victory bonus', '', S.victory]);
+  ctx.font = '15px Verdana, sans-serif';
+  var y = 240;
+  for (var i = 0; i < rows.length; i++) {
+    ctx.fillStyle = '#e8e4d8';
     ctx.textAlign = 'left';
+    ctx.fillText(rows[i][0], W / 2 - 220, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(String(rows[i][2]), W / 2 + 220, y);
+    y += 24;
   }
-
-  /* --- controls reminder (small, bottom-right) --- */
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '12px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('WASD move · E gather · Q eat · F drink · C craft · P pause · M mute', CH_CANVAS_W - 14, CH_CANVAS_H - 48);
-  ctx.textAlign = 'left';
-
-  if (world.bookOpen) { chDrawBook(ctx, world); }
-  if (world.paused && !world.over && !world.victory) { chDrawPause(ctx); }
-  /* Victory takes precedence: a lit beacon is a win even if the world
-     was also marked over (staged victory screenshots set both). */
-  if (world.victory) { chDrawVictory(ctx, world); }
-  else if (world.over) { chDrawGameOver(ctx, world); }
-  ctx.restore();
-}
-
-function chDrawTitle(ctx, world) {
-  ctx.fillStyle = 'rgba(8,12,10,0.88)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, CH_CANVAS_H);
+  ctx.fillStyle = '#f2b544';
+  ctx.font = 'bold 26px Verdana, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 52px Georgia, serif';
-  ctx.fillText('Cinderhollow', CH_CANVAS_W / 2, 190);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '28px Georgia, serif';
-  ctx.fillText('Seven Days to the Beacon', CH_CANVAS_W / 2, 238);
-  ctx.font = '18px system-ui, sans-serif';
-  ctx.fillStyle = '#cccccc';
-  ctx.fillText('Wren is stranded in a haunted hollow. Gather by day, survive the nights,', CH_CANVAS_W / 2, 300);
-  ctx.fillText('and light the rescue beacon before the seventh dawn passes.', CH_CANVAS_W / 2, 328);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '17px system-ui, sans-serif';
-  ctx.fillText('WASD / arrows — move      Click — walk there', CH_CANVAS_W / 2, 396);
-  ctx.fillText('E — gather / chop      Q — eat      F — drink', CH_CANVAS_W / 2, 424);
-  ctx.fillText('C — crafting book      1–9, 0 — craft      P — pause      M — mute', CH_CANVAS_W / 2, 452);
-  ctx.fillStyle = '#ffd27a';
-  ctx.font = 'bold 22px system-ui, sans-serif';
-  var blink = (Math.floor(world.elapsed * 2) % 2 === 0) ? 'Press Enter or click to begin' : '';
-  ctx.fillText(blink, CH_CANVAS_W / 2, 530);
-  ctx.textAlign = 'left';
-}
-
-function chDrawBook(ctx, world) {
-  ctx.fillStyle = 'rgba(0,0,0,0.72)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, CH_CANVAS_H);
-  var bw = 720;
-  var bh = 560;
-  var bx = (CH_CANVAS_W - bw) / 2;
-  var by = (CH_CANVAS_H - bh) / 2;
-  ctx.fillStyle = '#1d2416';
-  ctx.fillRect(bx, by, bw, bh);
-  ctx.strokeStyle = '#c9a25e';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(bx, by, bw, bh);
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 26px Georgia, serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('Crafting Book', CH_CANVAS_W / 2, by + 40);
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.fillStyle = '#cccccc';
-  ctx.fillText('Press a number key to craft · C to close', CH_CANVAS_W / 2, by + 64);
-  ctx.textAlign = 'left';
-
-  var recipes = (typeof CH_RECIPES !== 'undefined' && CH_RECIPES) ? CH_RECIPES : [];
-  if (recipes.length === 0) {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '16px system-ui, sans-serif';
-    ctx.fillText('No recipes loaded.', bx + 24, by + 110);
-    return;
-  }
-  /* 17 recipes at 26px a row: by+92 + 16*26 = by+508, inside by+560. */
-  for (var i = 0; i < recipes.length; i++) {
-    var r = recipes[i];
-    var y = by + 92 + i * 26;
-    if (y > by + bh - 16) { break; }
-    var cost = r.cost || r.ingredients || r.needs || {};
-    var costParts = [];
-    var afford = true;
-    var ck = Object.keys(cost);
-    for (var ci = 0; ci < ck.length; ci++) {
-      var need = cost[ck[ci]];
-      costParts.push((CH_INV_LABELS[ck[ci]] || ck[ci]) + ' ' + need);
-      if ((world.inv[ck[ci]] || 0) < need) { afford = false; }
-    }
-    /* Hotkeyed recipes show their key; book-only recipes show none. */
-    var keyLabel = (typeof r.key !== 'undefined' && r.key) ? '[' + r.key + '] ' : '';
-    ctx.fillStyle = afford ? '#7ac98a' : '#999999';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillText(keyLabel + (r.name || r.id || 'Recipe'), bx + 24, y);
-    ctx.fillStyle = afford ? '#e8e8e8' : '#888888';
-    ctx.font = '14px system-ui, sans-serif';
-    ctx.fillText(costParts.join('  +  '), bx + 320, y);
-  }
-}
-
-function chDrawPause(ctx) {
-  ctx.fillStyle = 'rgba(0,0,0,0.6)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, CH_CANVAS_H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 40px Georgia, serif';
-  ctx.fillText('Paused', CH_CANVAS_W / 2, 340);
-  ctx.font = '18px system-ui, sans-serif';
-  ctx.fillText('Press P or Esc to resume', CH_CANVAS_W / 2, 384);
-  ctx.textAlign = 'left';
-}
-
-function chDrawStats(ctx, world, y) {
-  ctx.font = '17px system-ui, sans-serif';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('Days survived: ' + world.day + '    Score: ' + world.score, CH_CANVAS_W / 2, y);
-  ctx.fillText('Gathered: ' + world.stats.gathered + '    Crafted: ' + world.stats.craftedCount +
-    '    Meals: ' + world.stats.mealsCooked + '    Fish: ' + world.stats.fishCaught, CH_CANVAS_W / 2, y + 30);
-  ctx.fillText('Wolves repelled: ' + world.stats.wolvesRepelled + '    Wisps banished: ' + world.stats.wispsBanished +
-    '    Missions done: ' + chMissionsDone(world), CH_CANVAS_W / 2, y + 60);
-}
-
-function chDrawGameOver(ctx, world) {
-  ctx.fillStyle = 'rgba(10,4,4,0.82)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, CH_CANVAS_H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#e05a5a';
-  ctx.font = 'bold 44px Georgia, serif';
-  ctx.fillText('Wren did not survive', CH_CANVAS_W / 2, 250);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '20px system-ui, sans-serif';
-  ctx.fillText(world.overReason || 'The hollow claimed another traveller.', CH_CANVAS_W / 2, 300);
-  chDrawStats(ctx, world, 360);
-  ctx.fillStyle = '#ffd27a';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText('Press R to try again', CH_CANVAS_W / 2, 480);
-  ctx.textAlign = 'left';
-}
-
-function chDrawVictory(ctx, world) {
-  ctx.fillStyle = 'rgba(8,14,10,0.82)';
-  ctx.fillRect(0, 0, CH_CANVAS_W, CH_CANVAS_H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 44px Georgia, serif';
-  ctx.fillText('The beacon is lit!', CH_CANVAS_W / 2, 250);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '20px system-ui, sans-serif';
-  ctx.fillText('A ship on the horizon turns toward the light. Wren is going home.', CH_CANVAS_W / 2, 300);
-  chDrawStats(ctx, world, 360);
-  ctx.fillStyle = '#ffd27a';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText('Press R to play again', CH_CANVAS_W / 2, 480);
-  ctx.textAlign = 'left';
+  ctx.fillText('TOTAL SCORE: ' + world.score, W / 2, y + 18);
+  ctx.fillStyle = '#cfc9b8';
+  ctx.font = '14px Verdana, sans-serif';
+  ctx.fillText('Refresh the page to play again.', W / 2, y + 52);
 }

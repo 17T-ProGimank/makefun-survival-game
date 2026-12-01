@@ -1,404 +1,414 @@
+/* Ashenvale — world.js
+ * World creation (deterministic from seed), the per-frame world step
+ * (clock, meters, dawn, game over), and regrowth used by events.
+ * Builder B owns: gathering.js, crafting.js, building.js,
+ * missions.js, enemies.js, weather.js, events.js, audio.js, shots.js.
+ * This file only calls into builder B through typeof guards.
+ */
 'use strict';
-/* Cinderhollow — world.js (builder A)
-   World creation, deterministic growth, the per-frame step, scoring and
-   small shared helpers. Subsystems owned by builder B (weather, events,
-   enemies, missions) are called here through typeof guards so a missing
-   file fails loudly in the console instead of silently doing nothing. */
 
-function chCreateWorld(seed) {
-  var s = (typeof seed === 'number' && isFinite(seed)) ? seed : CH_SHOT_SEED;
+// ---- biome lookup -------------------------------------------------------
+
+function AV_biomeAt(x, y) {
+  var bs = AV_CONFIG.BIOMES;
+  for (var i = 0; i < bs.length; i++) {
+    var r = bs[i].rect;
+    if (x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) return bs[i];
+  }
+  return bs[1]; // Pinewood fallback (should never happen)
+}
+
+function AV_biomeIdAt(x, y) {
+  return AV_biomeAt(x, y).id;
+}
+
+// Random point inside a biome rect, with a margin from the edges.
+function AV_pointInBiome(rng, biomeId, margin) {
+  var b = null;
+  for (var i = 0; i < AV_CONFIG.BIOMES.length; i++) {
+    if (AV_CONFIG.BIOMES[i].id === biomeId) b = AV_CONFIG.BIOMES[i];
+  }
+  if (!b) b = AV_CONFIG.BIOMES[1];
+  var r = b.rect, m = margin || 40;
+  return {
+    x: AV_rand(rng, r[0] + m, r[2] - m),
+    y: AV_rand(rng, r[1] + m, r[3] - m)
+  };
+}
+
+// ---- inventory ----------------------------------------------------------
+
+function AV_newInv() {
+  return {
+    wood: 0, stone: 0, fiber: 0, flint: 0, berry: 0, mushroom: 0,
+    herb: 0, fish: 0, meat: 0, hide: 0, coal: 0, meal: 0,
+    cookedFish: 0, salve: 0, bandage: 0, torch: 0, lantern: 0,
+    rod: 0, cloak: 0, rope: 0, waterskin: 0, axe: 0, knife: 0,
+    spear: 0, snare: 0, spikes: 0, beacon: 0, flare: 0, jerky: 0,
+    jam: 0, tea: 0, charm: 0, wall: 0, farmPlot: 0, rack: 0, tower: 0
+  };
+}
+
+// ---- world creation -----------------------------------------------------
+
+function AV_createWorld(seed) {
+  var rng = AV_Mulberry32(seed);
+  var C = AV_CONFIG.COUNTS;
   var world = {
-    seed: s,
-    rng: chMulberry32(s),
+    seed: seed,
+    rng: rng,
+    width: AV_CONFIG.WORLD_W,
+    height: AV_CONFIG.WORLD_H,
+    // Clock: time 0..143 in-game minutes; 0 = 06:00 day 1.
     day: 1,
     time: 0,
+    timePlayed: 0,
+    // Weather / events (weather.js and events.js drive these)
     weather: 'clear',
-    weatherTimer: 30,
-    health: CH_HEALTH_MAX,
-    hunger: CH_HUNGER_MAX,
-    thirst: CH_THIRST_MAX,
-    warmth: CH_WARMTH_MAX,
+    weatherT: 25,
+    eventT: 45,
+    eventName: '',
+    eventTimer: 0,
+    fishRunT: 0,
+    // Player
+    player: { x: 1400, y: 950, dir: 1, moving: false, swingT: 0, swingX: 0, swingY: 0 },
+    moveTarget: null,
+    mouse: { x: 640, y: 360, wx: 1400, wy: 950 },
+    keys: {},
+    // Meters 0..100
+    health: 100, hunger: 100, thirst: 100, warmth: 100,
+    inv: AV_newInv(),
+    // World contents
+    resources: [],   // {kind, x, y, hp, maxHp}
+    structures: [],  // {kind, x, y, lit, hp, charges}
+    wolves: [], wisps: [], boars: [], bears: [],
+    boss: null,      // Hollow Stag
+    particles: [],   // {x, y, vx, vy, life, maxLife, color, size}
+    floats: [],      // {x, y, text, life, color}
+    grass: [],       // {x, y, biome}
+    flowers: [],     // {x, y, color}
+    fireflies: [],   // {x, y, phase}
+    dirt: [],        // {x, y, r}
+    // Score counters
     score: 0,
-    elapsed: 0,
-    dawnCount: 0,
+    gathered: 0, crafted: 0, mealsCooked: 0, fishCaught: 0,
+    wolvesRepelled: 0, boarsDodged: 0, wispsBanished: 0, bearsScared: 0,
+    missionsDone: 0,
+    missions: AV_CONFIG.MISSIONS.map(function (m) {
+      return { id: m.id, name: m.name, done: false };
+    }),
+    // Endgame
+    beaconLit: false,
     victory: false,
     over: false,
     overReason: '',
-    started: false,
-    paused: false,
+    // UI state
     bookOpen: false,
+    buildMode: false,
+    buildSel: 'wall',
+    paused: false,
     muted: false,
-    hint: '',
-    hintTimer: 0,
-    player: chCreatePlayer(),
-    inv: {
-      wood: 0, stone: 0, fiber: 0, flint: 0, berry: 0, mushroom: 0,
-      herb: 0, fish: 0, meat: 0, hide: 0, coal: 0, meal: 0,
-      cookedFish: 0, salve: 0, bandage: 0, torch: 0, lantern: 0,
-      rod: 0, cloak: 0, rope: 0, waterskin: 0, axe: 0, snare: 0,
-      spikes: 0, beacon: 0, flare: 0
-    },
-    resources: [],
-    structures: [],
-    wolves: [],
-    wisps: [],
-    boars: [],
-    bears: [],
-    particles: [],
-    floats: [],
-    fireflies: [],
-    grassTufts: [],
-    dirtPatches: [],
-    flowers: [],
-    missions: [],
-    log: [],
-    stats: {
-      gathered: 0, craftedCount: 0, mealsCooked: 0, fishCaught: 0,
-      wolvesRepelled: 0, boarsDodged: 0, wispsBanished: 0, bearsScared: 0,
-      chops: 0, trapsSprung: 0
-    },
-    camX: 0,
-    camY: 0
+    toasts: [],       // {text, t}
+    biomeName: 'Ember Flats',
+    biomeBannerT: 0,
+    hint: 'Gather wood and stone before dusk. Press C to open the craft book.'
   };
-  chGrowWorld(world);
+
+  AV_generateResources(world, rng);
+  AV_generateDecor(world, rng);
+  AV_placeBoss(world, rng);
   return world;
 }
 
-function chGrowWorld(world) {
+// ---- generation helpers -------------------------------------------------
+
+function AV_addResource(world, kind, x, y) {
+  var hp = AV_CONFIG.NODE_HP[kind];
+  world.resources.push({ kind: kind, x: x, y: y, hp: hp, maxHp: hp });
+}
+
+function AV_scatter(world, rng, kind, count, biomeIds) {
+  for (var i = 0; i < count; i++) {
+    var biome = AV_pick(rng, biomeIds);
+    var p = AV_pointInBiome(rng, biome, 50);
+    AV_addResource(world, kind, p.x, p.y);
+  }
+}
+
+function AV_generateResources(world, rng) {
+  // Trees cluster in Pinewood with a few in the Mire and Hollow.
+  AV_scatter(world, rng, 'tree', AV_CONFIG.COUNTS.tree,
+    ['pine', 'pine', 'pine', 'pine', 'mire', 'hollow']);
+  // Rocks cluster on Frost Ridge.
+  AV_scatter(world, rng, 'rock', AV_CONFIG.COUNTS.rock,
+    ['frost', 'frost', 'frost', 'ember', 'pine']);
+  // Berry bushes: Pinewood and Mire.
+  AV_scatter(world, rng, 'bush', AV_CONFIG.COUNTS.bush,
+    ['pine', 'pine', 'mire', 'mire', 'hollow']);
+  // Mushrooms: Hollow Heart.
+  AV_scatter(world, rng, 'mushroom', AV_CONFIG.COUNTS.mushroom,
+    ['hollow', 'hollow', 'hollow', 'pine']);
+  // Herbs: Mire and Pinewood.
+  AV_scatter(world, rng, 'herb', AV_CONFIG.COUNTS.herb,
+    ['mire', 'mire', 'mire', 'pine']);
+  // Flint: Ember Flats.
+  AV_scatter(world, rng, 'flint', AV_CONFIG.COUNTS.flint,
+    ['ember', 'ember', 'ember', 'frost']);
+  // Ponds: Mire (they never run out).
+  AV_scatter(world, rng, 'pond', AV_CONFIG.COUNTS.pond,
+    ['mire', 'mire', 'mire', 'pine']);
+  // Reeds: around the Mire ponds.
+  AV_scatter(world, rng, 'reed', AV_CONFIG.COUNTS.reed,
+    ['mire', 'mire', 'mire', 'hollow']);
+}
+
+function AV_generateDecor(world, rng) {
+  var C = AV_CONFIG.COUNTS;
+  var i, p, b;
+  var biomeIds = ['pine', 'frost', 'mire', 'hollow', 'ember'];
+  for (i = 0; i < C.grass; i++) {
+    p = { x: AV_rand(rng, 30, world.width - 30), y: AV_rand(rng, 30, world.height - 30) };
+    world.grass.push({ x: p.x, y: p.y, biome: AV_biomeIdAt(p.x, p.y) });
+  }
+  var flowerColors = ['#e86a8a', '#f2d15c', '#ffffff', '#c98ae8', '#f28c4a'];
+  for (i = 0; i < C.flower; i++) {
+    p = { x: AV_rand(rng, 30, world.width - 30), y: AV_rand(rng, 30, world.height - 30) };
+    world.flowers.push({ x: p.x, y: p.y, color: AV_pick(rng, flowerColors) });
+  }
+  for (i = 0; i < C.firefly; i++) {
+    b = AV_pick(rng, ['hollow', 'hollow', 'mire', 'pine']);
+    p = AV_pointInBiome(rng, b, 60);
+    world.fireflies.push({ x: p.x, y: p.y, phase: rng() * Math.PI * 2 });
+  }
+  for (i = 0; i < C.dirt; i++) {
+    p = { x: AV_rand(rng, 60, world.width - 60), y: AV_rand(rng, 60, world.height - 60) };
+    world.dirt.push({ x: p.x, y: p.y, r: AV_rand(rng, 18, 46) });
+  }
+}
+
+// The Hollow Stag waits in its lair in the Hollow Heart (SE).
+function AV_placeBoss(world, rng) {
+  var p = AV_pointInBiome(rng, 'hollow', 120);
+  world.boss = {
+    kind: 'boss', x: p.x, y: p.y, hp: 120, maxHp: 120,
+    speed: 60, state: 'idle', t: 0, telegraph: 0, cool: 0,
+    tx: p.x, ty: p.y, awake: false
+  };
+}
+
+// ---- regrowth (used by events.js) ---------------------------------------
+
+function AV_growWorld(world) {
   var rng = world.rng;
-  var cx = CH_WORLD_W / 2;
-  var cy = CH_WORLD_H / 2;
-  var placed = [];
-
-  function chFarEnough(x, y, minD) {
-    if (chDist(x, y, cx, cy) < 120) { return false; }
-    for (var i = 0; i < placed.length; i++) {
-      if (chDist(x, y, placed[i].x, placed[i].y) < minD) { return false; }
-    }
-    return true;
+  var i, p;
+  for (i = 0; i < 6; i++) {
+    p = AV_pointInBiome(rng, AV_pick(rng, ['pine', 'mire']), 50);
+    AV_addResource(world, 'bush', p.x, p.y);
   }
-
-  function chPlaceSpot(minD) {
-    for (var tries = 0; tries < 24; tries++) {
-      var x = chRand(rng, 60, CH_WORLD_W - 60);
-      var y = chRand(rng, 60, CH_WORLD_H - 60);
-      if (chFarEnough(x, y, minD)) {
-        placed.push({ x: x, y: y });
-        return { x: x, y: y };
-      }
-    }
-    /* Loose fallback: accept the last tried spot so counts stay exact. */
-    var fx = chRand(rng, 60, CH_WORLD_W - 60);
-    var fy = chRand(rng, 60, CH_WORLD_H - 60);
-    placed.push({ x: fx, y: fy });
-    return { x: fx, y: fy };
-  }
-
-  function chAddNode(kind, hp) {
-    var spot = chPlaceSpot(kind === 'pond' ? 90 : 40);
-    world.resources.push({ kind: kind, x: spot.x, y: spot.y, hp: hp, alive: true });
-  }
-
-  var i;
-  for (i = 0; i < 130; i++) { chAddNode('tree', 3); }
-  for (i = 0; i < 40; i++) { chAddNode('rock', 3); }
-  for (i = 0; i < 38; i++) { chAddNode('bush', 1); }
-  for (i = 0; i < 28; i++) { chAddNode('mushroom', 1); }
-  for (i = 0; i < 26; i++) { chAddNode('herb', 1); }
-  for (i = 0; i < 18; i++) { chAddNode('flint', 2); }
-  for (i = 0; i < 8; i++) { chAddNode('pond', Infinity); }
-  for (i = 0; i < 34; i++) { chAddNode('reed', 1); }
-
-  for (i = 0; i < 650; i++) {
-    world.grassTufts.push({
-      x: chRand(rng, 20, CH_WORLD_W - 20),
-      y: chRand(rng, 20, CH_WORLD_H - 20),
-      h: chRand(rng, 5, 11),
-      lean: chRand(rng, -0.4, 0.4)
-    });
-  }
-  var chFlowerColors = ['#e8e06a', '#d96a8a', '#e8e8e8', '#c98ad9', '#e89a4a'];
-  for (i = 0; i < 90; i++) {
-    world.flowers.push({
-      x: chRand(rng, 20, CH_WORLD_W - 20),
-      y: chRand(rng, 20, CH_WORLD_H - 20),
-      color: chPick(rng, chFlowerColors)
-    });
-  }
-  for (i = 0; i < 40; i++) {
-    world.fireflies.push({
-      x: chRand(rng, 40, CH_WORLD_W - 40),
-      y: chRand(rng, 40, CH_WORLD_H - 40),
-      phase: chRand(rng, 0, Math.PI * 2),
-      speed: chRand(rng, 0.4, 1.2)
-    });
-  }
-  for (i = 0; i < 30; i++) {
-    world.dirtPatches.push({
-      x: chRand(rng, 60, CH_WORLD_W - 60),
-      y: chRand(rng, 60, CH_WORLD_H - 60),
-      r: chRand(rng, 26, 70)
-    });
+  for (i = 0; i < 5; i++) {
+    p = AV_pointInBiome(rng, AV_pick(rng, ['mire', 'pine']), 50);
+    AV_addResource(world, 'herb', p.x, p.y);
   }
 }
 
-function chSetHint(world, text, secs) {
-  world.hint = text || '';
-  world.hintTimer = (typeof secs === 'number') ? secs : 3;
+// ---- time helpers -------------------------------------------------------
+
+function AV_isNight(world) {
+  return world.time >= AV_CONFIG.NIGHT_AT;
 }
 
-function chNearestCampfire(world, x, y, maxD) {
-  var best = null;
-  var bestD = maxD;
+function AV_isDusk(world) {
+  return world.time >= AV_CONFIG.DUSK_AT && world.time < AV_CONFIG.NIGHT_AT;
+}
+
+// Clock string: time 0 = 06:00, each in-game minute = 10 clock minutes.
+function AV_clockString(world) {
+  var mins = 360 + Math.floor(world.time) * 10;
+  var h = Math.floor(mins / 60) % 24;
+  var m = mins % 60;
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+}
+
+// ---- nearby-structure helpers -------------------------------------------
+
+function AV_nearLitFire(world, range) {
+  var p = world.player;
   for (var i = 0; i < world.structures.length; i++) {
     var s = world.structures[i];
-    if (s.kind !== 'campfire' || !s.lit) { continue; }
-    var d = chDist(x, y, s.x, s.y);
-    if (d <= bestD) { best = s; bestD = d; }
+    if ((s.kind === 'campfire' || s.kind === 'lantern') && s.lit) {
+      var dx = s.x - p.x, dy = s.y - p.y;
+      if (dx * dx + dy * dy < range * range) return true;
+    }
   }
-  return best;
+  return false;
 }
 
-function chNearestStructure(world, kind, x, y, maxD) {
-  var best = null;
-  var bestD = maxD;
+function AV_nearShelter(world, range) {
+  var p = world.player;
   for (var i = 0; i < world.structures.length; i++) {
     var s = world.structures[i];
-    if (s.kind !== kind) { continue; }
-    var d = chDist(x, y, s.x, s.y);
-    if (d <= bestD) { best = s; bestD = d; }
+    if (s.kind === 'leanto') {
+      var dx = s.x - p.x, dy = s.y - p.y;
+      if (dx * dx + dy * dy < range * range) return true;
+    }
   }
-  return best;
+  return false;
 }
 
-function chAddFloat(world, x, y, text, color) {
-  world.floats.push({ x: x, y: y, text: text, color: color || '#ffffff', life: 1.4, maxLife: 1.4 });
-}
-
-function chAddParticles(world, x, y, n, color) {
-  for (var i = 0; i < n; i++) {
-    var a = world.rng() * Math.PI * 2;
-    var sp = chRand(world.rng, 20, 90);
-    world.particles.push({
-      x: x, y: y,
-      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 20,
-      life: chRand(world.rng, 0.35, 0.8), maxLife: 0.8,
-      color: color || '#ffffff', size: chRand(world.rng, 2, 4.5)
-    });
+function AV_nearPond(world, range) {
+  var p = world.player;
+  for (var i = 0; i < world.resources.length; i++) {
+    var r = world.resources[i];
+    if (r.kind === 'pond') {
+      var dx = r.x - p.x, dy = r.y - p.y;
+      if (dx * dx + dy * dy < range * range) return true;
+    }
   }
+  return false;
 }
 
-function chMissionsDone(world) {
-  var n = 0;
-  for (var i = 0; i < world.missions.length; i++) {
-    if (world.missions[i].done || world.missions[i].completed) { n++; }
-  }
-  return n;
+// ---- toasts / floats -----------------------------------------------------
+
+function AV_toast(world, text) {
+  world.toasts.push({ text: text, t: 4 });
+  if (world.toasts.length > 4) world.toasts.shift();
 }
 
-function chScore(world) {
-  var s = world.stats;
-  var total = 100 * world.day
-    + 10 * s.gathered
-    + 25 * s.craftedCount
-    + 15 * s.mealsCooked
-    + 20 * s.fishCaught
-    + 30 * s.wolvesRepelled
-    + 15 * s.boarsDodged
-    + 20 * s.wispsBanished
-    + 40 * s.bearsScared
-    + 25 * chMissionsDone(world)
-    + (world.victory ? 500 : 0);
-  return Math.round(total);
+function AV_float(world, x, y, text, color) {
+  world.floats.push({ x: x, y: y, text: text, life: 1.2, color: color || '#ffffff' });
 }
 
-function chStepWorld(world, dt) {
-  if (!world.started || world.paused || world.over || world.victory) { return; }
-  if (!(dt > 0)) { return; }
-  dt = Math.min(dt, 0.05);
-  world.elapsed += dt;
+// ---- score ---------------------------------------------------------------
 
-  /* --- clock: a day lasts ~150 real seconds --- */
-  world.time += dt * (CH_DAY_MINUTES / CH_DAY_REAL_SECONDS);
-  if (world.time >= CH_DAY_MINUTES) {
-    world.time -= CH_DAY_MINUTES;
+function AV_computeScore(world) {
+  var S = AV_CONFIG.SCORE;
+  var s = S.perDay * world.day
+    + S.perGathered * world.gathered
+    + S.perCrafted * world.crafted
+    + S.perMeal * world.mealsCooked
+    + S.perFish * world.fishCaught
+    + S.perWolfRepelled * world.wolvesRepelled
+    + S.perBoarDodged * world.boarsDodged
+    + S.perWispBanished * world.wispsBanished
+    + S.perBearScared * world.bearsScared
+    + S.perMission * world.missionsDone
+    + (world.victory ? S.victory : 0);
+  world.score = s;
+  return s;
+}
+
+// ---- the per-frame step ---------------------------------------------------
+
+function AV_stepWorld(world, dt) {
+  if (world.over || world.paused) return;
+  world.timePlayed += dt;
+
+  // --- clock ---
+  world.time += dt * AV_CONFIG.DAY_MINUTES / AV_CONFIG.DAY_REAL_SECONDS;
+  if (world.time >= AV_CONFIG.DAY_MINUTES) {
+    world.time -= AV_CONFIG.DAY_MINUTES;
     world.day += 1;
-    world.dawnCount += 1;
-    world.health = Math.min(CH_HEALTH_MAX, world.health + 10);
-    world.wisps.length = 0;
-    world.log.push('Day ' + world.day + ' dawns');
-    chSetHint(world, 'Day ' + world.day + ' dawns — the beacon waits.', 4);
-    if (world.day > CH_TOTAL_DAYS) {
+    world.health = AV_clamp(world.health + AV_CONFIG.DAWN_HEAL, 0, 100);
+    world.wisps.length = 0; // wisps vanish at dawn
+    AV_toast(world, 'Dawn of day ' + world.day + ' — you feel a little stronger. (+10 health)');
+    if (typeof AV_onDawn === 'function') AV_onDawn(world);
+    if (world.day > AV_CONFIG.DAYS_TO_SURVIVE && !world.beaconLit) {
       world.over = true;
-      world.overReason = 'The seventh night passed and the beacon was never lit — the rescue ship sailed on by.';
-      world.score = chScore(world);
+      world.overReason = 'The seventh night passed and the beacon was never lit.';
+      AV_computeScore(world);
       return;
     }
   }
 
-  if (world.hintTimer > 0) {
-    world.hintTimer -= dt;
-    if (world.hintTimer <= 0) { world.hint = ''; }
+  // --- biome banner ---
+  var biome = AV_biomeAt(world.player.x, world.player.y);
+  if (biome.name !== world.biomeName) {
+    world.biomeName = biome.name;
+    world.biomeBannerT = 3;
   }
-  if (world.player.hurtFlash > 0) { world.player.hurtFlash -= dt; }
+  if (world.biomeBannerT > 0) world.biomeBannerT -= dt;
 
-  /* --- builder-B subsystems: fail loudly if a file is missing --- */
-  if (typeof chStepWeather === 'function') { chStepWeather(world, dt); }
-  else { console.error('chStepWorld: chStepWeather is missing (weather.js not loaded)'); }
-  if (typeof chStepEvents === 'function') { chStepEvents(world, dt); }
-  else { console.error('chStepWorld: chStepEvents is missing (events.js not loaded)'); }
-  if (typeof chStepWolves === 'function') { chStepWolves(world, dt); }
-  else { console.error('chStepWorld: chStepWolves is missing (enemies.js not loaded)'); }
-  if (typeof chStepWisps === 'function') { chStepWisps(world, dt); }
-  else { console.error('chStepWorld: chStepWisps is missing (enemies.js not loaded)'); }
-  if (typeof chStepBoars === 'function') { chStepBoars(world, dt); }
-  else { console.error('chStepWorld: chStepBoars is missing (enemies.js not loaded)'); }
-  if (typeof chStepBears === 'function') { chStepBears(world, dt); }
-  else { console.error('chStepWorld: chStepBears is missing (enemies.js not loaded)'); }
-  if (typeof chUpdateMissions === 'function') { chUpdateMissions(world); }
-  else { console.error('chStepWorld: chUpdateMissions is missing (missions.js not loaded)'); }
+  // --- meters ---
+  var night = AV_isNight(world);
+  var dusk = AV_isDusk(world);
+  var cold = night || dusk;
+  var hasCloak = world.inv.cloak > 0;
+  var hasTorch = world.inv.torch > 0;
+  var nearFire = AV_nearLitFire(world, AV_CONFIG.FIRE_RANGE);
+  var nearShelter = AV_nearShelter(world, AV_CONFIG.SHELTER_RANGE);
 
-  var p = world.player;
-  var isNight = world.time >= CH_NIGHT_START;
-  var isDusk = world.time >= CH_DUSK_START && world.time < CH_NIGHT_START;
+  world.hunger = AV_clamp(world.hunger - AV_CONFIG.DRAIN_HUNGER * dt, 0, 100);
+  var thirstDrain = AV_CONFIG.DRAIN_THIRST;
+  if (world.weather === 'rain') thirstDrain -= 0.5; // rain eases thirst
+  world.thirst = AV_clamp(world.thirst - thirstDrain * dt, 0, 100);
 
-  /* --- warmth: fire, torch and cloak blunt the night cold --- */
-  var nearFire = chNearestCampfire(world, p.x, p.y, 220);
-  var nearLantern = chNearestStructure(world, 'lantern', p.x, p.y, 170);
-  /* A lean-to shelter within 120px halves the night-cold drain and
-     lets the player slowly recover while sheltering (crafting.js). */
-  var nearShelter = chNearestStructure(world, 'shelter', p.x, p.y, 120);
-  var warmed = !!nearFire || !!(nearLantern && nearLantern.lit);
-  if (warmed) {
-    world.warmth = Math.min(CH_WARMTH_MAX, world.warmth + 6 * dt);
-  } else if (isNight || isDusk) {
-    var drain = 1.2;
-    if (p.torchLit) { drain = 0.5; }
-    if (p.cloak) { drain *= 0.55; }
-    if (nearShelter) { drain *= 0.5; }
-    if (world.weather === 'blizzard') { drain += 1.1; }
-    else if (world.weather === 'rain') { drain += 0.5; }
-    world.warmth -= drain * dt;
-  } else if (world.weather === 'blizzard') {
-    world.warmth -= 0.8 * dt;
-  } else if (world.weather === 'rain') {
-    world.warmth -= 0.3 * dt;
+  var warmthDrain = 0;
+  if (cold) warmthDrain += AV_CONFIG.DRAIN_WARMTH_NIGHT;
+  if (world.weather === 'blizzard') warmthDrain += AV_CONFIG.DRAIN_WARMTH_BLIZZARD;
+  if (world.weather === 'rain') warmthDrain += AV_CONFIG.DRAIN_WARMTH_RAIN;
+  if (hasTorch) warmthDrain = Math.max(0, warmthDrain - 0.5);
+  if (hasCloak) warmthDrain *= 0.55;
+  if (nearShelter && cold) warmthDrain *= 0.5;
+  if (nearFire) {
+    world.warmth = AV_clamp(world.warmth + AV_CONFIG.FIRE_WARMTH_RATE * dt, 0, 100);
+  } else if (!cold && world.weather === 'clear') {
+    world.warmth = AV_clamp(world.warmth + AV_CONFIG.CLEAR_DAY_WARMTH_RATE * dt, 0, 100);
   } else {
-    world.warmth = Math.min(CH_WARMTH_MAX, world.warmth + 0.8 * dt);
-  }
-  world.warmth = chClamp(world.warmth, 0, CH_WARMTH_MAX);
-
-  /* --- hunger / thirst drains --- */
-  world.hunger = chClamp(world.hunger - 0.9 * dt, 0, CH_HUNGER_MAX);
-  world.thirst = chClamp(world.thirst - 1.1 * dt, 0, CH_THIRST_MAX);
-
-  /* --- starving, parched or freezing hurts; fed and warm heals --- */
-  if (world.hunger <= 0) { world.health -= 2 * dt; }
-  if (world.thirst <= 0) { world.health -= 2.5 * dt; }
-  if (world.warmth <= 0) { world.health -= 2 * dt; }
-  if (world.hunger > 50 && world.thirst > 50 && world.warmth > 50 && world.health > 0) {
-    world.health = Math.min(CH_HEALTH_MAX, world.health + 1.2 * dt);
-  }
-  /* Sheltering at night slowly mends the player. */
-  if (nearShelter && (isNight || isDusk) && world.health > 0) {
-    world.health = Math.min(CH_HEALTH_MAX, world.health + 0.8 * dt);
-  }
-  world.health = chClamp(world.health, 0, CH_HEALTH_MAX);
-
-  /* --- campfire fuel burn --- */
-  for (var i = 0; i < world.structures.length; i++) {
-    var st = world.structures[i];
-    if (st.kind === 'campfire' && st.lit) {
-      st.fuel = (typeof st.fuel === 'number' ? st.fuel : 100) - 0.4 * dt;
-      if (st.fuel <= 0) {
-        st.fuel = 0;
-        st.lit = false;
-        world.log.push('A campfire burned out');
-        chSetHint(world, 'A campfire burned out — feed it wood.', 3);
-      }
-    }
+    world.warmth = AV_clamp(world.warmth - warmthDrain * dt, 0, 100);
   }
 
-  /* --- traps: spikes and snares hurt wolves that blunder into them --- */
-  for (var si = 0; si < world.structures.length; si++) {
-    var trap = world.structures[si];
-    if (trap.kind === 'spikes' && trap.charges > 0) {
-      for (var wi = world.wolves.length - 1; wi >= 0; wi--) {
-        var w = world.wolves[wi];
-        if (chDist(w.x, w.y, trap.x, trap.y) < 46) {
-          trap.charges -= 1;
-          w.hp -= 25;
-          world.stats.trapsSprung += 1;
-          chAddParticles(world, w.x, w.y, 10, '#c9a25e');
-          if (w.hp <= 0) {
-            world.wolves.splice(wi, 1);
-            world.stats.wolvesRepelled += 1;
-            chAddFloat(world, w.x, w.y, 'Wolf driven off!', '#ffd27a');
-          } else {
-            w.state = 'flee';
-          }
-          break;
-        }
-      }
-    } else if (trap.kind === 'snare' && trap.armed) {
-      for (var wj = world.wolves.length - 1; wj >= 0; wj--) {
-        var w2 = world.wolves[wj];
-        if (chDist(w2.x, w2.y, trap.x, trap.y) < 42) {
-          trap.armed = false;
-          w2.hp -= 20;
-          world.stats.trapsSprung += 1;
-          chAddParticles(world, w2.x, w2.y, 10, '#b08954');
-          if (w2.hp <= 0) {
-            world.wolves.splice(wj, 1);
-            world.stats.wolvesRepelled += 1;
-            chAddFloat(world, w2.x, w2.y, 'Snare caught a wolf!', '#ffd27a');
-          } else {
-            w2.state = 'flee';
-          }
-          break;
-        }
-      }
-    }
+  // Starving / parched / freezing drains health; otherwise regen.
+  if (world.hunger <= 0) world.health -= 2 * dt;
+  if (world.thirst <= 0) world.health -= 2.5 * dt;
+  if (world.warmth <= 0) world.health -= 2 * dt;
+  if (world.hunger > 50 && world.thirst > 50 && world.warmth > 50) {
+    world.health = AV_clamp(world.health + AV_CONFIG.REGEN_RATE * dt, 0, 100);
   }
-
-  /* --- beacon win check --- */
-  for (var bi = 0; bi < world.structures.length; bi++) {
-    if (world.structures[bi].kind === 'beacon' && world.structures[bi].lit) {
-      world.victory = true;
-      world.log.push('The beacon is lit — rescue is coming');
-      if (typeof chPlayWin === 'function') { chPlayWin(); }
-      break;
-    }
+  if (nearShelter && cold) {
+    world.health = AV_clamp(world.health + AV_CONFIG.SHELTER_HEAL_RATE * dt, 0, 100);
   }
+  world.health = AV_clamp(world.health, 0, 100);
 
-  /* --- particles / floats / fireflies --- */
-  for (var pi = world.particles.length - 1; pi >= 0; pi--) {
-    var pt = world.particles[pi];
+  // --- timers ---
+  if (world.fishRunT > 0) world.fishRunT -= dt;
+  if (world.eventTimer > 0) world.eventTimer -= dt;
+  for (var i = world.toasts.length - 1; i >= 0; i--) {
+    world.toasts[i].t -= dt;
+    if (world.toasts[i].t <= 0) world.toasts.splice(i, 1);
+  }
+  for (var j = world.floats.length - 1; j >= 0; j--) {
+    world.floats[j].life -= dt;
+    world.floats[j].y -= 24 * dt;
+    if (world.floats[j].life <= 0) world.floats.splice(j, 1);
+  }
+  // Particles (builder B spawns them; step them here so they fade).
+  for (var k = world.particles.length - 1; k >= 0; k--) {
+    var pt = world.particles[k];
     pt.life -= dt;
-    pt.x += pt.vx * dt;
-    pt.y += pt.vy * dt;
-    if (pt.life <= 0) { world.particles.splice(pi, 1); }
+    pt.x += (pt.vx || 0) * dt;
+    pt.y += (pt.vy || 0) * dt;
+    if (pt.life <= 0) world.particles.splice(k, 1);
   }
-  for (var fi = world.floats.length - 1; fi >= 0; fi--) {
-    var fl = world.floats[fi];
-    fl.life -= dt;
-    fl.y -= 22 * dt;
-    if (fl.life <= 0) { world.floats.splice(fi, 1); }
-  }
-  for (var gi = 0; gi < world.fireflies.length; gi++) {
-    world.fireflies[gi].phase += dt * world.fireflies[gi].speed;
-  }
+  if (world.player.swingT > 0) world.player.swingT -= dt;
 
-  /* --- death checks --- */
+  // --- builder B systems (guarded; game still runs without them) ---
+  if (typeof AV_stepWeather === 'function') AV_stepWeather(world, dt);
+  if (typeof AV_stepEvents === 'function') AV_stepEvents(world, dt);
+  if (typeof AV_stepEnemies === 'function') AV_stepEnemies(world, dt);
+  if (typeof AV_checkMissions === 'function') AV_checkMissions(world);
+
+  // --- death / victory ---
   if (world.health <= 0) {
-    world.health = 0;
     world.over = true;
-    if (world.hunger <= 0) { world.overReason = 'Wren starved in the hollow.'; }
-    else if (world.thirst <= 0) { world.overReason = 'Wren died of thirst.'; }
-    else if (world.warmth <= 0) { world.overReason = 'Wren froze on a cold night.'; }
-    else { world.overReason = 'Wren did not survive the hollow.'; }
-    world.log.push('Wren fell: ' + world.overReason);
+    world.overReason = 'Ash did not survive the wilds.';
+    AV_computeScore(world);
+    return;
   }
-
-  world.score = chScore(world);
+  if (world.victory) {
+    world.over = true;
+    world.overReason = 'victory';
+    AV_computeScore(world);
+    return;
+  }
+  AV_computeScore(world);
 }

@@ -1,194 +1,269 @@
+/* Ashenvale — crafting.js (Builder B)
+ * 28 recipes in AV_RECIPES, the craft book overlay, and the
+ * number-key crafting (keys 1-9, 0 craft the recipes on the current
+ * book page, 10 per page; ArrowLeft / ArrowRight turn the page).
+ * "Needs fire" = a lit campfire within 200 px (AV_nearLitFire).
+ * "Needs rack" = a drying rack structure within 200 px.
+ * "Needs beacon" = a placed (unlit) beacon structure.
+ * Placement recipes put their structure at the player; the wall /
+ * farm plot / rack / tower recipes give inventory items that build
+ * mode (building.js) places on the 40 px grid.
+ */
 'use strict';
-/* Cinderhollow — crafting.js (builder B)
-   Recipes, craft checks and craft application. Plain classic script.
-   Contract notes (builder A owns the rest):
-   - Structures are placed 60px in front of the player (facing dir), nudged
-     so two structures of the same kind never sit within 40px of each other.
-   - "needs fire" means a LIT campfire within 200px (chNearestCampfire only
-     returns lit campfires).
-   - Hide drops: a repelled wolf +1 hide, a dodged boar +2 hide, a scared
-     bear +3 hide (see enemies.js). Coal: every depleted rock node also
-     yields +1 coal (gathering rule, applied in the gather path); flint
-     nodes yield flint. Meat is not used by any recipe or by chEatBest —
-     it is a dead resource in this build, so no recipe consumes it.
-   - Gear flags (axe / torchLit / cloak / lantern) are synced from the
-     inventory every frame by builder A's chPlayerStep, so every gear
-     recipe writes the matching inv key as well as the player flag. */
 
-var CH_RECIPES = [
-  { id: 'campfire',  name: 'Campfire',       desc: 'A lit campfire: warmth, light, and a place to cook.',        cost: { wood: 5, stone: 3 },            needs: null,   key: '1' },
-  { id: 'shelter',   name: 'Lean-to Shelter', desc: 'A lean-to that shelters you from the night cold.',         cost: { wood: 8, fiber: 4 },            needs: null,   key: '2' },
-  { id: 'axe',       name: 'Stone Axe',      desc: 'Chop faster: +1 yield per swing.',                          cost: { wood: 3, stone: 2, fiber: 1 },  needs: null,   key: '3' },
-  { id: 'torch',     name: 'Torch',          desc: 'Carried light. Wisps flee from it, wolves keep away.',      cost: { wood: 2, fiber: 1, coal: 1 },   needs: null,   key: '4' },
-  { id: 'rod',       name: 'Fishing Rod',    desc: 'Catch fish at ponds.',                                       cost: { wood: 3, fiber: 2 },            needs: null,   key: '5' },
-  { id: 'meal',      name: 'Cooked Meal',    desc: 'A warm cooked meal. Needs a lit campfire nearby.',          cost: { berry: 2, mushroom: 1 },        needs: 'fire', key: '6' },
-  { id: 'cookedFish', name: 'Roast Fish',    desc: 'Roast fish over the fire. Needs a lit campfire nearby.',     cost: { fish: 1 },                       needs: 'fire', key: '7' },
-  { id: 'waterskin', name: 'Waterskin',      desc: 'Drink anywhere with F.',                                     cost: { hide: 2, fiber: 1 },            needs: null,   key: '8' },
-  { id: 'cloak',     name: 'Warm Cloak',     desc: 'Warmth drain halved.',                                       cost: { hide: 3, fiber: 2 },            needs: null,   key: '9' },
-  { id: 'bandage',   name: 'Bandage',        desc: 'Heals +15 when crafted.',                                    cost: { fiber: 2, herb: 1 },            needs: null,   key: '0' },
-  { id: 'salve',     name: 'Healing Salve',  desc: 'Heals +30 when crafted.',                                    cost: { herb: 2, mushroom: 1 },         needs: null,   key: null },
-  { id: 'snare',     name: 'Snare Trap',     desc: 'Catches a wolf or boar that steps on it (20 damage).',       cost: { fiber: 3, wood: 2 },            needs: null,   key: null },
-  { id: 'spikes',    name: 'Spike Trap',     desc: '3 charges, 25 damage to a creature that steps on it.',       cost: { wood: 4, stone: 2 },            needs: null,   key: null },
-  { id: 'lantern',   name: 'Lantern',        desc: 'A lantern post: light and warmth. You carry its glow too.',  cost: { wood: 3, flint: 1, coal: 1 },   needs: null,   key: null },
-  { id: 'rope',      name: 'Rope',           desc: 'Strong cord for the beacon.',                                cost: { fiber: 4 },                       needs: null,   key: null },
-  { id: 'beacon',    name: 'Rescue Beacon',  desc: 'Needs a campfire within 200px. The way home.',              cost: { wood: 8, stone: 4, rope: 2, flint: 1 }, needs: null, key: null },
-  { id: 'flare',     name: 'Signal Flare',   desc: 'Light the beacon and call the rescue.',                      cost: { wood: 1, coal: 1, fiber: 1 },   needs: null,   key: null }
+var AV_RECIPES = [
+  { id: 'axe',     name: 'Stone Axe',      cost: { wood: 3, stone: 2, fiber: 1 }, desc: '+1 yield per swing', effect: 'axe' },
+  { id: 'knife',   name: 'Stone Knife',    cost: { stone: 2, fiber: 1 }, desc: '+1 on bush, herb, mushroom', effect: 'knife' },
+  { id: 'spear',   name: 'Spear',          cost: { wood: 4, flint: 2 }, desc: 'A long hunting spear', effect: 'spear' },
+  { id: 'rod',     name: 'Fishing Rod',    cost: { wood: 3, fiber: 2 }, desc: 'Fish at ponds', effect: 'rod' },
+  { id: 'torch',   name: 'Torch',          cost: { wood: 2, fiber: 1, coal: 1 }, desc: 'Carried light; wolves keep away', effect: 'torch' },
+  { id: 'lantern', name: 'Lantern',        cost: { wood: 3, flint: 1, coal: 1 }, desc: 'A lit light post at your feet', effect: 'lantern' },
+  { id: 'campfire', name: 'Campfire',      cost: { wood: 5, stone: 3 }, desc: 'Lit fire at your feet: warmth, light, cooking', effect: 'campfire' },
+  { id: 'leanto',  name: 'Lean-to Shelter', cost: { wood: 8, fiber: 4 }, desc: 'Shelter at your feet: halves night cold', effect: 'leanto' },
+  { id: 'wall',    name: 'Wooden Wall',    cost: { wood: 4 }, desc: 'Place in build mode (B)', effect: 'wall' },
+  { id: 'farmplot', name: 'Farm Plot',     cost: { wood: 3, fiber: 2 }, desc: 'Place in build mode; grows berries in 60 s', effect: 'farmPlot' },
+  { id: 'rack',    name: 'Drying Rack',    cost: { wood: 4, fiber: 2 }, desc: 'Place in build mode; enables jerky', effect: 'rack' },
+  { id: 'tower',   name: 'Watchtower',     cost: { wood: 10, stone: 6 }, desc: 'Place in build mode; wolves keep away within 150 px', effect: 'tower' },
+  { id: 'spikes',  name: 'Spike Trap',     cost: { wood: 4, stone: 2 }, desc: 'Spikes at your feet, 3 charges, 25 damage', effect: 'spikes' },
+  { id: 'snare',   name: 'Snare Trap',     cost: { fiber: 3, wood: 2 }, desc: 'Snare at your feet, 20 damage, consumed', effect: 'snare' },
+  { id: 'meal',    name: 'Cooked Meal',    cost: { berry: 2, mushroom: 1 }, needsFire: true, desc: 'Hearty food (+35 hunger when eaten)', effect: 'meal' },
+  { id: 'roastfish', name: 'Roast Fish',   cost: { fish: 1 }, needsFire: true, desc: 'Roast fish (+30 hunger, +5 health when eaten)', effect: 'cookedFish' },
+  { id: 'jerky',   name: 'Jerky',          cost: { meat: 1 }, needsRack: true, desc: 'Dried meat (+18 hunger when eaten)', effect: 'jerky' },
+  { id: 'jam',     name: 'Berry Jam',      cost: { berry: 3, herb: 1 }, desc: 'Sweet preserves (counts as a meal)', effect: 'jam' },
+  { id: 'tea',     name: 'Herbal Tea',     cost: { herb: 2, mushroom: 1 }, needsFire: true, desc: 'Warm drink (+15 warmth, +10 health)', effect: 'tea' },
+  { id: 'bandage', name: 'Bandage',        cost: { fiber: 2, herb: 1 }, desc: 'Heals +15 now', effect: 'bandage' },
+  { id: 'salve',   name: 'Healing Salve',  cost: { herb: 2, mushroom: 1 }, desc: 'Heals +30 now', effect: 'salve' },
+  { id: 'charm',   name: 'Ember Charm',    cost: { coal: 2, flint: 1, fiber: 1 }, desc: 'Warmth drain x0.7 while held', effect: 'charm' },
+  { id: 'cloak',   name: 'Warm Cloak',     cost: { hide: 3, fiber: 2 }, desc: 'Warmth drain halved', effect: 'cloak' },
+  { id: 'waterskin', name: 'Waterskin',    cost: { hide: 2, fiber: 1 }, desc: 'Drink anywhere (F)', effect: 'waterskin' },
+  { id: 'rope',    name: 'Rope',           cost: { fiber: 4 }, desc: 'Cord for the beacon', effect: 'rope' },
+  { id: 'beacon',  name: 'Rescue Beacon',  cost: { wood: 8, stone: 4, rope: 2, flint: 1 }, needsFire: true, desc: 'Beacon structure at your feet (unlit)', effect: 'beacon' },
+  { id: 'flare',   name: 'Signal Flare',   cost: { wood: 1, coal: 1, fiber: 1 }, needsBeacon: true, desc: 'Lights the beacon — rescue, victory!', effect: 'flare' },
+  { id: 'frostsalve', name: 'Frost Salve', cost: { herb: 2, coal: 1 }, desc: 'Warmth +25 now', effect: 'frostsalve' }
 ];
 
-/* Hotkeys: recipes 0..9 map to keys 1..9,0. Recipes 10..16 have no hotkey
-   (key null) — they are crafted from the book UI only. */
-function chRecipeIndexForKey(key) {
-  for (var i = 0; i < CH_RECIPES.length; i++) {
-    if (CH_RECIPES[i].key && CH_RECIPES[i].key === key) { return i; }
-  }
-  return -1;
+var AV_CRAFT_PER_PAGE = 10;
+
+function AV_craftPageCount() {
+  return Math.ceil(AV_RECIPES.length / AV_CRAFT_PER_PAGE);
 }
 
-/* Placement 60px in front of the player, facing direction. */
-function chPlacePos(world) {
+function AV_nearRack(world, range) {
   var p = world.player;
-  var dx = p.dirX || 0;
-  var dy = p.dirY || 0;
-  if (dx === 0 && dy === 0) { dx = 1; dy = 0; }
-  var len = Math.sqrt(dx * dx + dy * dy) || 1;
-  return { x: p.x + (dx / len) * 60, y: p.y + (dy / len) * 60 };
-}
-
-/* Nudge a placement so it does not sit within 40px of another structure
-   of the same kind. Keeps the spot inside the world. */
-function chNudgeSpot(world, kind, x, y) {
-  var offs = [[0, 0], [55, 0], [-55, 0], [0, 55], [0, -55],
-    [55, 55], [-55, -55], [55, -55], [-55, 55], [110, 0], [0, 110]];
-  for (var i = 0; i < offs.length; i++) {
-    var nx = chClamp(x + offs[i][0], 40, CH_WORLD_W - 40);
-    var ny = chClamp(y + offs[i][1], 40, CH_WORLD_H - 40);
-    var clash = false;
-    for (var j = 0; j < world.structures.length; j++) {
-      var s = world.structures[j];
-      if (s.kind === kind && chDist(nx, ny, s.x, s.y) < 40) { clash = true; break; }
+  for (var i = 0; i < world.structures.length; i++) {
+    var s = world.structures[i];
+    if (s.kind === 'rack') {
+      var dx = s.x - p.x, dy = s.y - p.y;
+      if (dx * dx + dy * dy < range * range) return true;
     }
-    if (!clash) { return { x: nx, y: ny }; }
   }
-  return { x: chClamp(x, 40, CH_WORLD_W - 40), y: chClamp(y, 40, CH_WORLD_H - 40) };
+  return false;
 }
 
-function chCanCraft(world, i) {
-  var r = CH_RECIPES[i];
-  if (!r || !world || !world.inv || !world.player) { return false; }
-  var k;
-  for (k in r.cost) {
-    if ((world.inv[k] || 0) < r.cost[k]) { return false; }
+function AV_hasBeacon(world) {
+  for (var i = 0; i < world.structures.length; i++) {
+    if (world.structures[i].kind === 'beacon') return true;
   }
-  if (r.needs === 'fire') {
-    var fire = chNearestCampfire(world, world.player.x, world.player.y, 200);
-    if (!fire || !fire.lit) { return false; }
+  return false;
+}
+
+function AV_canCraft(world, recipe) {
+  var keys = Object.keys(recipe.cost);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if ((world.inv[k] || 0) < recipe.cost[k]) return false;
   }
-  if (r.id === 'beacon') {
-    /* One beacon only, and it needs a lit campfire within 200px. */
-    if (chNearestStructure(world, 'beacon', world.player.x, world.player.y, 100000)) { return false; }
-    if (!chNearestCampfire(world, world.player.x, world.player.y, 200)) { return false; }
-  }
-  if (r.id === 'flare') {
-    /* Flare needs an unlit beacon already built. */
-    var b = chNearestStructure(world, 'beacon', world.player.x, world.player.y, 100000);
-    if (!b || b.lit) { return false; }
-  }
-  /* Unique gear, once each. */
-  if (r.id === 'axe' && (world.player.axe || (world.inv.axe || 0) > 0)) { return false; }
-  if (r.id === 'rod' && (world.inv.rod || 0) > 0) { return false; }
-  if (r.id === 'cloak' && (world.player.cloak || (world.inv.cloak || 0) > 0)) { return false; }
-  if (r.id === 'waterskin' && (world.inv.waterskin || 0) > 0) { return false; }
-  if (r.id === 'lantern' && (world.player.lantern || (world.inv.lantern || 0) > 0)) { return false; }
+  if (recipe.needsFire && !AV_nearLitFire(world, AV_CONFIG.FIRE_RANGE)) return false;
+  if (recipe.needsRack && !AV_nearRack(world, AV_CONFIG.FIRE_RANGE)) return false;
+  if (recipe.needsBeacon && !AV_hasBeacon(world)) return false;
   return true;
 }
 
-function chCraft(world, i) {
-  if (!chCanCraft(world, i)) { return false; }
-  var r = CH_RECIPES[i];
-  var k;
-  for (k in r.cost) { world.inv[k] -= r.cost[k]; }
+function AV_costString(recipe) {
+  var parts = [];
+  var keys = Object.keys(recipe.cost);
+  for (var i = 0; i < keys.length; i++) parts.push(recipe.cost[keys[i]] + ' ' + keys[i]);
+  if (recipe.needsFire) parts.push('needs lit fire');
+  if (recipe.needsRack) parts.push('needs drying rack');
+  if (recipe.needsBeacon) parts.push('needs beacon placed');
+  return parts.join(' + ');
+}
+
+function AV_placeStructure(world, kind, lit, extra) {
   var p = world.player;
-  var spot;
-  var beacon;
-  switch (r.id) {
+  var st = { kind: kind, x: p.x, y: p.y, lit: !!lit, hp: 40, charges: 3 };
+  if (extra) for (var k in extra) st[k] = extra[k];
+  world.structures.push(st);
+  return st;
+}
+
+function AV_craft(world, id) {
+  var recipe = null;
+  for (var i = 0; i < AV_RECIPES.length; i++) {
+    if (AV_RECIPES[i].id === id) recipe = AV_RECIPES[i];
+  }
+  if (!recipe) return false;
+  if (!AV_canCraft(world, recipe)) {
+    AV_toast(world, 'Cannot craft ' + recipe.name + ' — missing: ' + AV_costString(recipe));
+    return false;
+  }
+  var keys = Object.keys(recipe.cost);
+  for (var j = 0; j < keys.length; j++) world.inv[keys[j]] -= recipe.cost[keys[j]];
+
+  var p = world.player;
+  switch (recipe.effect) {
     case 'campfire':
-      spot = chNudgeSpot(world, 'campfire', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'campfire', x: spot.x, y: spot.y, lit: true, fuel: 100 });
+      AV_placeStructure(world, 'campfire', true);
       break;
-    case 'shelter':
-      spot = chNudgeSpot(world, 'shelter', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'shelter', x: spot.x, y: spot.y });
-      break;
-    case 'axe':
-      p.axe = true;
-      world.inv.axe = 1;
-      break;
-    case 'torch':
-      p.torchLit = true;
-      world.inv.torch = 1;
-      break;
-    case 'rod':
-      world.inv.rod = 1;
-      break;
-    case 'meal':
-      world.inv.meal = (world.inv.meal || 0) + 1;
-      world.stats.mealsCooked += 1;
-      break;
-    case 'cookedFish':
-      world.inv.cookedFish = (world.inv.cookedFish || 0) + 1;
-      world.stats.mealsCooked += 1;
-      break;
-    case 'waterskin':
-      world.inv.waterskin = 1;
-      break;
-    case 'cloak':
-      p.cloak = true;
-      world.inv.cloak = 1;
-      break;
-    case 'bandage':
-      world.inv.bandage = (world.inv.bandage || 0) + 1;
-      world.health = Math.min(CH_HEALTH_MAX, world.health + 15);
-      break;
-    case 'salve':
-      world.inv.salve = (world.inv.salve || 0) + 1;
-      world.health = Math.min(CH_HEALTH_MAX, world.health + 30);
-      break;
-    case 'snare':
-      spot = chNudgeSpot(world, 'snare', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'snare', x: spot.x, y: spot.y, armed: true });
-      break;
-    case 'spikes':
-      spot = chNudgeSpot(world, 'spikes', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'spikes', x: spot.x, y: spot.y, charges: 3 });
+    case 'leanto':
+      AV_placeStructure(world, 'leanto', false);
       break;
     case 'lantern':
-      spot = chNudgeSpot(world, 'lantern', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'lantern', x: spot.x, y: spot.y, lit: true });
-      p.lantern = true;
-      world.inv.lantern = 1;
+      world.inv.lantern++;
+      AV_placeStructure(world, 'lantern', true);
       break;
-    case 'rope':
-      world.inv.rope = (world.inv.rope || 0) + 1;
+    case 'spikes':
+      AV_placeStructure(world, 'spikes', false);
+      break;
+    case 'snare':
+      AV_placeStructure(world, 'snare', false, { charges: 1 });
       break;
     case 'beacon':
-      spot = chNudgeSpot(world, 'beacon', chPlacePos(world).x, chPlacePos(world).y);
-      world.structures.push({ kind: 'beacon', x: spot.x, y: spot.y, lit: false });
+      AV_placeStructure(world, 'beacon', false);
       break;
-    case 'flare':
-      beacon = chNearestStructure(world, 'beacon', p.x, p.y, 100000);
-      if (beacon) { beacon.lit = true; }
+    case 'flare': {
+      var lit = null;
+      for (var b = 0; b < world.structures.length; b++) {
+        if (world.structures[b].kind === 'beacon') lit = world.structures[b];
+      }
+      if (lit) lit.lit = true;
+      world.beaconLit = true;
       world.victory = true;
-      world.overReason = 'The beacon burns — rescue is coming. You survived the Hollow.';
+      break;
+    }
+    case 'bandage':
+      world.inv.bandage++;
+      AV_healPlayer(world, 15);
+      break;
+    case 'salve':
+      world.inv.salve++;
+      AV_healPlayer(world, 30);
+      break;
+    case 'tea':
+      world.inv.tea++;
+      world.warmth = AV_clamp(world.warmth + 15, 0, 100);
+      AV_healPlayer(world, 10);
+      break;
+    case 'frostsalve':
+      world.warmth = AV_clamp(world.warmth + 25, 0, 100);
+      break;
+    case 'meal':
+      world.inv.meal++;
+      world.mealsCooked++;
+      break;
+    case 'roastfish':
+      world.inv.cookedFish++;
+      world.mealsCooked++;
+      break;
+    case 'jam':
+      world.inv.jam++;
+      world.mealsCooked++;
       break;
     default:
+      // axe, knife, spear, rod, torch, wall, farmPlot, rack, tower,
+      // jerky, charm, cloak, waterskin, rope: inventory items.
+      world.inv[recipe.effect]++;
       break;
   }
-  if (!world.stats) { world.stats = {}; }
-  world.stats.craftedCount = (world.stats.craftedCount || 0) + 1;
-  if (typeof chAddFloat === 'function') {
-    chAddFloat(world, p.x, p.y - 24, r.name + ' crafted!', '#ffd27a');
-  }
-  if (typeof chPlayCraft === 'function') { chPlayCraft(); }
-  if (typeof chSetHint === 'function') { chSetHint(world, r.name + ' — ' + r.desc, 3); }
+
+  world.crafted++;
+  if (!world.craftedIds) world.craftedIds = [];
+  if (world.craftedIds.indexOf(recipe.id) < 0) world.craftedIds.push(recipe.id);
+  AV_toast(world, 'Crafted ' + recipe.name + '.');
+  AV_float(world, p.x, p.y - 30, recipe.name + '!', '#f2b544');
+  if (typeof AV_sfx === 'function') AV_sfx(world, 'craft');
   return true;
+}
+
+// Number keys 1-9, 0 craft the recipes on the current book page;
+// ArrowLeft / ArrowRight (or PageUp / PageDown) turn the page.
+// `digit` is the KeyboardEvent code ('Digit1' ...) or a plain digit.
+function AV_craftKey(world, digit) {
+  if (typeof world.bookPage !== 'number') world.bookPage = 0;
+  var pages = AV_craftPageCount();
+  if (digit === 'ArrowLeft' || digit === 'PageUp') {
+    world.bookPage = (world.bookPage + pages - 1) % pages;
+    return true;
+  }
+  if (digit === 'ArrowRight' || digit === 'PageDown') {
+    world.bookPage = (world.bookPage + 1) % pages;
+    return true;
+  }
+  var d = digit;
+  if (typeof d === 'string' && d.indexOf('Digit') === 0) d = d.slice(5);
+  if (typeof d === 'string' && d.indexOf('Numpad') === 0) d = d.slice(6);
+  var slot = d === '0' ? 9 : (parseInt(d, 10) - 1);
+  if (isNaN(slot) || slot < 0 || slot > 9) return false;
+  var idx = world.bookPage * AV_CRAFT_PER_PAGE + slot;
+  if (idx >= AV_RECIPES.length) return false;
+  return AV_craft(world, AV_RECIPES[idx].id);
+}
+
+// ---- the craft book overlay (called from hud.js when bookOpen) --------
+
+function AV_drawCraftBook(world, ctx) {
+  var W = 1280, H = 720;
+  if (typeof world.bookPage !== 'number') world.bookPage = 0;
+  var pages = AV_craftPageCount();
+  if (world.bookPage >= pages) world.bookPage = 0;
+
+  var pw = 920, ph = 560, px = (W - pw) / 2, py = (H - ph) / 2;
+  ctx.fillStyle = 'rgba(8, 10, 6, 0.92)';
+  ctx.fillRect(px, py, pw, ph);
+  ctx.strokeStyle = '#f2b544';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(px, py, pw, ph);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f2b544';
+  ctx.font = 'bold 26px Georgia, serif';
+  ctx.fillText('Craft Book — Ash\'s Recipes', W / 2, py + 40);
+  ctx.fillStyle = '#cfc9b8';
+  ctx.font = '14px Verdana, sans-serif';
+  ctx.fillText('Keys 1-9, 0 craft · Arrow keys turn pages · C closes',
+    W / 2, py + 64);
+
+  var start = world.bookPage * AV_CRAFT_PER_PAGE;
+  var y = py + 92;
+  ctx.textAlign = 'left';
+  for (var i = 0; i < AV_CRAFT_PER_PAGE; i++) {
+    var idx = start + i;
+    if (idx >= AV_RECIPES.length) break;
+    var r = AV_RECIPES[idx];
+    var can = AV_canCraft(world, r);
+    var rowY = y + i * 42;
+    if (can) {
+      ctx.fillStyle = 'rgba(123, 227, 130, 0.16)';
+      ctx.fillRect(px + 16, rowY - 18, pw - 32, 36);
+    }
+    ctx.fillStyle = can ? '#7be382' : '#8a8a8a';
+    ctx.font = 'bold 15px Verdana, sans-serif';
+    var num = (i === 9) ? '0' : String(i + 1);
+    ctx.fillText('[' + num + ']', px + 28, rowY + 4);
+    ctx.fillStyle = can ? '#ffffff' : '#b8b4a8';
+    ctx.fillText(r.name, px + 84, rowY + 4);
+    ctx.fillStyle = can ? '#ffe9a8' : '#8a8a8a';
+    ctx.font = '13px Verdana, sans-serif';
+    ctx.fillText(AV_costString(r), px + 300, rowY + 4);
+    ctx.fillStyle = '#cfc9b8';
+    ctx.fillText(r.desc, px + 620, rowY + 4);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f2b544';
+  ctx.font = 'bold 15px Verdana, sans-serif';
+  var dots = '';
+  for (var pg = 0; pg < pages; pg++) dots += (pg === world.bookPage ? '● ' : '○ ');
+  ctx.fillText('Page ' + (world.bookPage + 1) + ' of ' + pages + '  ' + dots,
+    W / 2, py + ph - 22);
 }

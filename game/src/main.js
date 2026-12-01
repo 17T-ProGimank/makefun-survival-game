@@ -1,205 +1,142 @@
+/* Ashenvale — main.js
+ * Boot, input (keyboard + mouse), and the requestAnimationFrame loop.
+ * The ?shot=day|night|craft|end hook stages a deterministic screenshot
+ * via AV_stageShot (shots.js, builder B) if present, renders one
+ * frame, and stops the loop.
+ */
 'use strict';
-/* Cinderhollow — main.js (builder A)
-   Input handling + game loop. Calls chPlayerStep then chStepWorld,
-   then chRender, every animation frame (dt clamped to 0.05).
-   ?shot=day|night|craft|end stages a screenshot scene via builder B's
-   chStageShot, once, before the loop starts. */
 
-var chWorld = null;
-var chInput = { up: false, down: false, left: false, right: false };
-var chLastTime = 0;
-var chShotDone = false;
+var AV_world = null;
+var AV_canvas = null;
+var AV_ctx = null;
+var AV_lastT = 0;
+var AV_shotDone = false;
 
-function chNewWorld() {
+function AV_boot() {
+  AV_canvas = document.getElementById('game');
+  if (!AV_canvas) return;
+  AV_ctx = AV_canvas.getContext('2d');
+  AV_startGame();
+  AV_bindInput();
+  AV_lastT = performance.now();
+  requestAnimationFrame(AV_loop);
+}
+
+function AV_startGame() {
+  AV_world = AV_createWorld(AV_CONFIG.SHOT_SEED);
+  AV_world.hint = 'Gather wood and stone before dusk. Press C to open the craft book.';
+}
+
+function AV_bindInput() {
+  var K = AV_CONFIG.KEYS;
+
+  window.addEventListener('keydown', function (ev) {
+    if (!AV_world) return;
+    var code = ev.code;
+    AV_world.keys[code] = true;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(code) >= 0) {
+      ev.preventDefault();
+    }
+    if (ev.repeat) return;
+    if (K.swing.indexOf(code) >= 0) AV_playerSwing(AV_world);
+    if (K.eat.indexOf(code) >= 0) AV_eatBest(AV_world);
+    if (K.drink.indexOf(code) >= 0) AV_drink(AV_world);
+    if (K.craft.indexOf(code) >= 0) {
+      AV_world.bookOpen = !AV_world.bookOpen;
+      AV_world.buildMode = false;
+    }
+    if (K.build.indexOf(code) >= 0) {
+      AV_world.buildMode = !AV_world.buildMode;
+      AV_world.bookOpen = false;
+    }
+    if (K.pause.indexOf(code) >= 0) AV_world.paused = !AV_world.paused;
+    if (K.mute.indexOf(code) >= 0) {
+      AV_world.muted = !AV_world.muted;
+      if (typeof AV_setMuted === 'function') AV_setMuted(AV_world.muted);
+    }
+    if (code === 'Escape') {
+      AV_world.bookOpen = false;
+      AV_world.buildMode = false;
+    }
+    // Build-mode selection 1-7 (handled by building.js if present).
+    if (AV_world.buildMode && typeof AV_buildSelect === 'function') {
+      AV_buildSelect(AV_world, code);
+    }
+    // Craft-book keys (handled by crafting.js if present).
+    if (AV_world.bookOpen && typeof AV_craftKey === 'function') {
+      AV_craftKey(AV_world, code);
+    }
+  });
+
+  window.addEventListener('keyup', function (ev) {
+    if (!AV_world) return;
+    AV_world.keys[ev.code] = false;
+  });
+
+  AV_canvas.addEventListener('mousemove', function (ev) {
+    if (!AV_world) return;
+    var rect = AV_canvas.getBoundingClientRect();
+    var mx = (ev.clientX - rect.left) * (AV_canvas.width / rect.width);
+    var my = (ev.clientY - rect.top) * (AV_canvas.height / rect.height);
+    AV_world.mouse.x = mx;
+    AV_world.mouse.y = my;
+    AV_updateMouseWorld(AV_world);
+  });
+
+  AV_canvas.addEventListener('mousedown', function (ev) {
+    if (!AV_world || AV_world.over || AV_world.paused) return;
+    var rect = AV_canvas.getBoundingClientRect();
+    var mx = (ev.clientX - rect.left) * (AV_canvas.width / rect.width);
+    var my = (ev.clientY - rect.top) * (AV_canvas.height / rect.height);
+    AV_world.mouse.x = mx;
+    AV_world.mouse.y = my;
+    AV_updateMouseWorld(AV_world);
+    if (AV_world.buildMode && typeof AV_buildPlace === 'function') {
+      AV_buildPlace(AV_world, AV_world.mouse.wx, AV_world.mouse.wy);
+      return;
+    }
+    // Click-to-move + swing at cursor.
+    AV_world.moveTarget = { x: AV_world.mouse.wx, y: AV_world.mouse.wy };
+    AV_playerSwing(AV_world);
+  });
+}
+
+// Convert screen mouse coords to world coords using the camera.
+function AV_updateMouseWorld(world) {
+  var p = world.player;
+  var camX = AV_clamp(p.x - 640, 0, world.width - 1280);
+  var camY = AV_clamp(p.y - 360, 0, world.height - 720);
+  world.mouse.wx = camX + world.mouse.x;
+  world.mouse.wy = camY + world.mouse.y;
+}
+
+function AV_loop(t) {
+  if (!AV_world) return;
+  var dt = Math.min((t - AV_lastT) / 1000, 0.05);
+  AV_lastT = t;
+
+  // Screenshot hook: ?shot=day|night|craft|end
   var params = new URLSearchParams(window.location.search);
   var shot = params.get('shot');
-  var seed = shot ? CH_SHOT_SEED : ((Math.random() * 1000000000) | 0);
-  var world = chCreateWorld(seed);
-  if (typeof chInitMissions === 'function') { chInitMissions(world); }
-  return world;
-}
-
-function chStartGame() {
-  if (!chWorld || chWorld.started) { return; }
-  chInitAudio();
-  chWorld.started = true;
-  chSetHint(chWorld, 'Gather wood, stone and berries before nightfall. Press C to craft.', 6);
-}
-
-function chRestart() {
-  chWorld = chNewWorld();
-  chInput = { up: false, down: false, left: false, right: false };
-  chStartGame();
-}
-
-function chNearestNodeNear(world, x, y, maxD) {
-  var best = null;
-  var bestD = maxD;
-  for (var i = 0; i < world.resources.length; i++) {
-    var r = world.resources[i];
-    if (!r.alive) { continue; }
-    var d = chDist(x, y, r.x, r.y);
-    if (d <= bestD) { best = r; bestD = d; }
-  }
-  return best;
-}
-
-function chTryGather() {
-  if (!chWorld || !chWorld.started || chWorld.paused || chWorld.over || chWorld.victory) { return; }
-  var p = chWorld.player;
-  var node = chNearestNodeNear(chWorld, p.x, p.y, CH_GATHER_RANGE);
-  if (!node) {
-    chSetHint(chWorld, 'Nothing to gather nearby.', 2);
-    return;
-  }
-  p.swingTarget = node;
-  chResolveSwing(chWorld);
-}
-
-function chOnKeyDown(e) {
-  if (!chWorld) { return; }
-  var k = e.key;
-  if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
-    e.preventDefault();
-  }
-  chInitAudio();
-
-  if (k === 'Enter') {
-    if (!chWorld.started) { chStartGame(); }
-    return;
-  }
-  if (k === 'r' || k === 'R') {
-    if (chWorld.over || chWorld.victory) { chRestart(); }
-    return;
-  }
-  if (!chWorld.started) {
-    if (k === ' ' || k === 'Spacebar') { chStartGame(); }
-    return;
-  }
-  if (k === 'm' || k === 'M') {
-    chWorld.muted = !chWorld.muted;
-    chAudioMuted = chWorld.muted;
-    chSetHint(chWorld, chWorld.muted ? 'Sound muted.' : 'Sound on.', 2);
-    return;
-  }
-  if (k === 'p' || k === 'P' || k === 'Escape') {
-    if (!chWorld.over && !chWorld.victory) {
-      chWorld.paused = !chWorld.paused;
-      chWorld.bookOpen = false;
-    }
-    return;
-  }
-  if (chWorld.paused) { return; }
-  if (k === 'c' || k === 'C') {
-    chWorld.bookOpen = !chWorld.bookOpen;
-    return;
-  }
-  if (chWorld.bookOpen && k >= '0' && k <= '9') {
-    chCraftKey(parseInt(k, 10));
-    return;
-  }
-  if (k >= '0' && k <= '9') {
-    chCraftKey(parseInt(k, 10));
-    return;
+  if (shot && !AV_shotDone) {
+    AV_shotDone = true;
+    if (typeof AV_stageShot === 'function') AV_stageShot(AV_world, shot);
+    AV_render(AV_world);
+    AV_drawHUD(AV_world, AV_ctx);
+    return; // stop the loop — one staged frame only
   }
 
-  switch (k) {
-    case 'w': case 'W': case 'ArrowUp': chInput.up = true; break;
-    case 's': case 'S': case 'ArrowDown': chInput.down = true; break;
-    case 'a': case 'A': case 'ArrowLeft': chInput.left = true; break;
-    case 'd': case 'D': case 'ArrowRight': chInput.right = true; break;
-    case 'e': case 'E': chTryGather(); break;
-    case 'q': case 'Q': chEatBest(chWorld); break;
-    case 'f': case 'F': chDrink(chWorld); break;
-    default: break;
+  if (!AV_world.paused && !AV_world.over) {
+    AV_movePlayer(AV_world, dt, AV_world.keys);
+    AV_stepWorld(AV_world, dt);
   }
-}
-
-function chCraftKey(digit) {
-  /* Keys 1-9,0 map to recipe indexes 0-9 (0 = 10th recipe). */
-  var idx = digit === 0 ? 9 : digit - 1;
-  if (typeof chCraft === 'function') {
-    chCraft(chWorld, idx);
-  } else {
-    console.error('main: chCraft is missing (crafting.js not loaded)');
-  }
-}
-
-function chOnKeyUp(e) {
-  var k = e.key;
-  switch (k) {
-    case 'w': case 'W': case 'ArrowUp': chInput.up = false; break;
-    case 's': case 'S': case 'ArrowDown': chInput.down = false; break;
-    case 'a': case 'A': case 'ArrowLeft': chInput.left = false; break;
-    case 'd': case 'D': case 'ArrowRight': chInput.right = false; break;
-    default: break;
-  }
-}
-
-function chOnCanvasClick(e) {
-  if (!chWorld) { return; }
-  chInitAudio();
-  if (!chWorld.started) {
-    chStartGame();
-    return;
-  }
-  if (chWorld.bookOpen) {
-    chWorld.bookOpen = false;
-    return;
-  }
-  if (chWorld.paused || chWorld.over || chWorld.victory) { return; }
-  var canvas = document.getElementById('game');
-  if (!canvas) { return; }
-  var rect = canvas.getBoundingClientRect();
-  var sx = (e.clientX - rect.left) * (CH_CANVAS_W / rect.width);
-  var sy = (e.clientY - rect.top) * (CH_CANVAS_H / rect.height);
-  var wx = sx + (chWorld.camX || 0);
-  var wy = sy + (chWorld.camY || 0);
-  var p = chWorld.player;
-  var node = chNearestNodeNear(chWorld, wx, wy, 48);
-  if (node && chDist(p.x, p.y, node.x, node.y) <= CH_GATHER_RANGE) {
-    p.swingTarget = node;
-    chResolveSwing(chWorld);
-    return;
-  }
-  p.tx = chClamp(wx, 24, CH_WORLD_W - 24);
-  p.ty = chClamp(wy, 24, CH_WORLD_H - 24);
-  p.movingToClick = true;
-}
-
-function chLoop(t) {
-  if (!chLastTime) { chLastTime = t; }
-  var dt = Math.min((t - chLastTime) / 1000, 0.05);
-  chLastTime = t;
-  if (chWorld && chWorld.started && !chWorld.paused && !chWorld.over && !chWorld.victory) {
-    chPlayerStep(chWorld, dt, chInput);
-    chStepWorld(chWorld, dt);
-  }
-  if (chWorld) { chRender(chWorld); }
-  window.requestAnimationFrame(chLoop);
-}
-
-function chMain() {
-  chWorld = chNewWorld();
-  var params = new URLSearchParams(window.location.search);
-  var shot = params.get('shot');
-  if (shot && !chShotDone) {
-    chShotDone = true;
-    if (typeof chStageShot === 'function') {
-      chStageShot(shot, chWorld);
-    } else {
-      console.error('main: chStageShot is missing (shots.js not loaded) for shot=' + shot);
-    }
-  }
-  document.addEventListener('keydown', chOnKeyDown);
-  document.addEventListener('keyup', chOnKeyUp);
-  var canvas = document.getElementById('game');
-  if (canvas) { canvas.addEventListener('click', chOnCanvasClick); }
-  window.requestAnimationFrame(chLoop);
+  AV_render(AV_world);
+  AV_drawHUD(AV_world, AV_ctx);
+  requestAnimationFrame(AV_loop);
 }
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', chMain);
+  document.addEventListener('DOMContentLoaded', AV_boot);
 } else {
-  chMain();
+  AV_boot();
 }

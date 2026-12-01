@@ -1,297 +1,155 @@
+/* Ashenvale — shots.js (Builder B)
+ * Deterministic screenshot staging for ?shot=day|night|craft|end.
+ * Resets the world in place (Object.assign with a fresh
+ * AV_createWorld(2027)), then stages the scene with direct field
+ * sets and the public APIs only. After staging, world.spawnStamp is
+ * set to the current day-phase so AV_stepEnemies never respawns
+ * during the staged frame.
+ *
+ * Staged scores (score = 100*day + 10*gathered + 25*crafted
+ * + 15*mealsCooked + 20*fishCaught + 30*wolvesRepelled
+ * + 15*boarsDodged + 20*wispsBanished + 40*bearsScared
+ * + 25*missionsDone + 500 if victory):
+ *   day:   300 + 50 + 75 + 50 = 475
+ *   night: 600 + 80 + 100 + 60 + 75 = 915
+ *   craft: 400 + 60 + 150 + 50 = 660
+ *   end:   700 + 1200 + 400 + 135 + 120 + 150 + 45 + 80 + 40 + 175 + 500 = 3545
+ */
 'use strict';
-/* Cinderhollow — shots.js (builder B)
-   Deterministic staging for screenshots (?shot=day|night|craft|end).
-   Uses only the public APIs: chCreateWorld-equivalent in-place reset,
-   chGrowWorld, chCraft, chCreateMissions, chScore and chStepWorld.
-   CH_SHOT_SEED (2026) is defined by builder A's config.js; staging
-   re-seeds the world rng from it so every shot is reproducible.
-   After staging, world.chSpawnStamp is set to the current day-phase so
-   the auto-spawner in enemies.js does not re-populate a staged shot. */
 
-function chStageReset(world) {
-  world.seed = CH_SHOT_SEED;
-  world.rng = chMulberry32(CH_SHOT_SEED);
-  world.day = 1;
-  world.time = 30;
-  world.weather = 'clear';
-  world.weatherTimer = 30;
-  world.health = CH_HEALTH_MAX;
-  world.hunger = CH_HUNGER_MAX;
-  world.thirst = CH_THIRST_MAX;
-  world.warmth = CH_WARMTH_MAX;
-  world.score = 0;
-  world.elapsed = 0;
-  world.dawnCount = 0;
-  world.victory = false;
-  world.over = false;
-  world.overReason = '';
+function AV_stageReset(world) {
+  Object.assign(world, AV_createWorld(AV_CONFIG.SHOT_SEED));
+  if (typeof AV_ensureMissionExtras === 'function') AV_ensureMissionExtras(world);
+}
+
+function AV_stageStructure(world, kind, x, y, lit, extra) {
+  var st = { kind: kind, x: x, y: y, lit: !!lit, hp: 40, charges: 3 };
+  if (extra) for (var k in extra) st[k] = extra[k];
+  world.structures.push(st);
+  return st;
+}
+
+function AV_stageMissionDone(world, id) {
+  for (var i = 0; i < world.missions.length; i++) {
+    if (world.missions[i].id === id) world.missions[i].done = true;
+  }
+}
+
+function AV_stageHonour(world, id) {
+  if (!world.honours) return;
+  for (var i = 0; i < world.honours.length; i++) {
+    if (world.honours[i].id === id) world.honours[i].earned = true;
+  }
+}
+
+function AV_stageFinish(world) {
+  AV_computeScore(world);
+  world.spawnStamp = world.day * 10 + (AV_isNight(world) ? 1 : 0);
   world.started = true;
   world.paused = false;
-  world.bookOpen = false;
-  world.muted = false;
-  world.hint = '';
-  world.hintTimer = 0;
-  world.eventTimer = 40;
-  world.lastEvent = '';
-  world.fishRun = false;
-  world.fishRunTimer = 0;
-  world.player = {
-    x: 1400, y: 950, tx: 1400, ty: 950, movingToClick: false,
-    dirX: 1, dirY: 0, swing: 0, swingTarget: null, swingKind: '',
-    axe: false, torchLit: false, cloak: false, lantern: false,
-    hurtFlash: 0, walkPhase: 0, speed: 150
-  };
-  var keys = ['wood', 'stone', 'fiber', 'flint', 'berry', 'mushroom',
-    'herb', 'fish', 'meat', 'hide', 'coal', 'meal', 'cookedFish',
-    'salve', 'bandage', 'torch', 'lantern', 'rod', 'cloak', 'rope',
-    'waterskin', 'axe', 'snare', 'spikes', 'beacon', 'flare'];
-  world.inv = {};
-  for (var i = 0; i < keys.length; i++) { world.inv[keys[i]] = 0; }
-  world.resources = [];
-  world.structures = [];
-  world.wolves = [];
-  world.wisps = [];
-  world.boars = [];
-  world.bears = [];
-  world.particles = [];
-  world.floats = [];
-  world.fireflies = [];
-  world.grassTufts = [];
-  world.dirtPatches = [];
-  world.flowers = [];
-  world.missions = chCreateMissions();
-  world.log = [];
-  world.stats = {
-    gathered: 0, craftedCount: 0, mealsCooked: 0, fishCaught: 0,
-    wolvesRepelled: 0, boarsDodged: 0, wispsBanished: 0, bearsScared: 0,
-    chops: 0, trapsSprung: 0
-  };
-  if (typeof chGrowWorld === 'function') {
-    chGrowWorld(world);
-  } else {
-    chStageFallbackNodes(world);
-  }
 }
 
-/* Fallback if builder A's chGrowWorld is unavailable: a small deterministic
-   spread of nodes so the world is never empty. */
-function chStageFallbackNodes(world) {
-  var kinds = ['tree', 'tree', 'tree', 'rock', 'bush', 'herb', 'flint', 'pond', 'reed'];
-  var hps = { tree: 3, rock: 3, bush: 1, herb: 1, flint: 2, pond: Infinity, reed: 1 };
-  for (var i = 0; i < 40; i++) {
-    var kind = kinds[i % kinds.length];
-    world.resources.push({
-      kind: kind,
-      x: chRand(world.rng, 80, CH_WORLD_W - 80),
-      y: chRand(world.rng, 80, CH_WORLD_H - 80),
-      hp: hps[kind],
-      alive: true
-    });
-  }
-}
-
-function chStageStock(world, stock) {
-  for (var k in stock) {
-    if (Object.prototype.hasOwnProperty.call(stock, k)) {
-      world.inv[k] = stock[k];
-    }
-  }
-}
-
-/* Craft one recipe while facing (dx, dy) so the structure lands there. */
-function chStageCraftAt(world, index, dx, dy) {
-  world.player.dirX = dx;
-  world.player.dirY = dy;
-  return chCraft(world, index);
-}
-
-/* Campfire east, shelter west, lantern (optional) south of the player. */
-function chStageCamp(world, withLantern) {
-  chStageCraftAt(world, 0, 1, 0);
-  chStageCraftAt(world, 1, -1, 0);
-  if (withLantern) { chStageCraftAt(world, 13, 0, 1); }
-}
-
-function chStageWolf(world, dx, dy, alpha) {
-  var w = chMakeWolf(world, world.player.x + dx, world.player.y + dy, !!alpha);
-  world.wolves.push(w);
-  return w;
-}
-
-function chStageWisp(world, dx, dy) {
-  var s = chMakeWisp(world, world.player.x + dx, world.player.y + dy);
-  world.wisps.push(s);
-  return s;
-}
-
-function chStageBoar(world, dx, dy) {
-  var b = chMakeBoar(world, world.player.x + dx, world.player.y + dy);
-  world.boars.push(b);
-  return b;
-}
-
-function chStageBear(world, dx, dy) {
-  var b = chMakeBear(world, world.player.x + dx, world.player.y + dy);
-  world.bears.push(b);
-  return b;
-}
-
-function chStageNode(world, kind, dx, dy, hp) {
-  var node = {
-    kind: kind,
-    x: chClamp(world.player.x + dx, 40, CH_WORLD_W - 40),
-    y: chClamp(world.player.y + dy, 40, CH_WORLD_H - 40),
-    hp: hp,
-    alive: true
-  };
-  world.resources.push(node);
-  return node;
-}
-
-/* Step the world a few frames (1/30s each) so poses settle, then clear
-   any floats/particles the stepping produced. */
-function chStageSettle(world, steps) {
-  if (typeof chStepWorld === 'function') {
-    for (var i = 0; i < steps; i++) { chStepWorld(world, 1 / 30); }
-  }
-  world.floats = [];
-  world.particles = [];
-}
-
-function chStageMoveNearCampfire(world) {
-  var cf = chNearestStructure(world, 'campfire', world.player.x, world.player.y, 100000);
-  if (!cf) { return; }
-  world.player.x = cf.x - 70;
-  world.player.y = cf.y;
-  world.player.tx = world.player.x;
-  world.player.ty = world.player.y;
-  world.player.dirX = 1;
-  world.player.dirY = 0;
-}
-
-function chStageShot(name, world) {
-  chStageReset(world);
+function AV_stageShot(world, name) {
+  AV_stageReset(world);
   var p = world.player;
-  var result = 'play';
-  /* The staged hint is applied AFTER the settle steps: stepping can
-     complete a mission or log an event, which would overwrite it. */
-  var hintText = '';
 
-  if (name === 'night') {
-    world.day = 5;
-    world.time = 122;
-    world.weather = 'clear';
-    chStageStock(world, {
-      wood: 18, stone: 8, fiber: 6, flint: 3, coal: 3, hide: 4,
-      berry: 5, mushroom: 3, herb: 2
+  if (name === 'day') {
+    // Day 3, 12:20, Pinewood camp.
+    world.day = 3; world.time = 38; world.weather = 'clear';
+    p.x = 700; p.y = 470;
+    AV_stageStructure(world, 'campfire', 660, 470, true);
+    AV_stageStructure(world, 'leanto', 770, 440, false);
+    AV_stageStructure(world, 'wall', 620, 540, false);
+    AV_stageStructure(world, 'wall', 700, 540, false);
+    AV_stageStructure(world, 'wall', 780, 540, false);
+    AV_stageStructure(world, 'wall', 620, 400, false);
+    AV_stageStructure(world, 'farmPlot', 830, 520, false, { grown: true, growT: 60 });
+    AV_stageStructure(world, 'rack', 860, 450, false);
+    world.inv.wood = 20; world.inv.stone = 15; world.inv.fiber = 10;
+    world.inv.berry = 6; world.inv.fish = 3; world.inv.meal = 2;
+    world.boars.push({
+      kind: 'boar', x: 900, y: 470, hp: 30, maxHp: 30,
+      speed: 34, state: 'wander', t: 2, telegraph: 0, cool: 0,
+      tx: 900, ty: 470, scored: false
     });
-    /* Torch, rod and cloak already owned. */
-    p.torchLit = true;
+    world.gathered = 5; world.crafted = 3;
+    AV_stageMissionDone(world, 'fire');
+    AV_stageMissionDone(world, 'roof');
+    world.missionsDone = 2;
+    world.hint = 'Day 3 — the camp holds. Gather, craft, and keep the fire lit.';
+  } else if (name === 'night') {
+    // Day 6, 02:20, Ember Flats, the Stag in the firelight.
+    world.day = 6; world.time = 122; world.weather = 'clear';
+    p.x = 1400; p.y = 950;
+    AV_stageStructure(world, 'campfire', 1350, 920, true);
     world.inv.torch = 1;
-    world.inv.rod = 1;
-    p.cloak = true;
-    world.inv.cloak = 1;
-    chStageCamp(world, true);
-    chStageMoveNearCampfire(world);
-    /* Staged inside the campfire/torch light (radii 230/175) so the pack
-       reads against the night instead of vanishing into it. */
-    chStageWolf(world, 200, -110, false);
-    chStageWolf(world, -190, 120, false);
-    chStageWolf(world, 150, 200, false);
-    chStageWolf(world, -230, -150, true);
-    chStageWisp(world, 150, -150);
-    chStageWisp(world, -140, 170);
-    hintText = 'Night 5 — the Ash Alpha hunts. Stay in the light.';
+    world.inv.wood = 12; world.inv.stone = 8; world.inv.fiber = 6;
+    world.boss.x = 1650; world.boss.y = 950;
+    world.boss.hp = 120; world.boss.maxHp = 120;
+    world.boss.awake = true; world.boss.state = 'hunt';
+    world.boss.speed = 110; world.boss.telegraph = 0.8;
+    world.boss.cool = 0; world.boss.spikeHits = 0; world.boss.dmgTaken = 0;
+    world.wolves.push(
+      { kind: 'alpha', x: 1290, y: 890, hp: 40, maxHp: 40, speed: 95,
+        state: 'orbit', t: 0, telegraph: 0, cool: 0, tx: 1290, ty: 890 },
+      { kind: 'wolf', x: 1490, y: 1010, hp: 25, maxHp: 25, speed: 75,
+        state: 'orbit', t: 0, telegraph: 0, cool: 0, tx: 1490, ty: 1010 },
+      { kind: 'wolf', x: 1450, y: 870, hp: 25, maxHp: 25, speed: 75,
+        state: 'orbit', t: 0, telegraph: 0, cool: 0, tx: 1450, ty: 870 }
+    );
+    world.wisps.push(
+      { x: 1250, y: 1010, cool: 0, phase: 0.5 },
+      { x: 1560, y: 900, cool: 0, phase: 2.1 }
+    );
+    world.gathered = 8; world.crafted = 4; world.wolvesRepelled = 2;
+    AV_stageMissionDone(world, 'fire');
+    AV_stageMissionDone(world, 'roof');
+    AV_stageMissionDone(world, 'fed');
+    world.missionsDone = 3;
+    world.hint = 'Night 6 — the Hollow Stag is awake. Hold the firelight.';
   } else if (name === 'craft') {
-    world.day = 4;
-    world.time = 55;
-    world.weather = 'clear';
-    chStageStock(world, { wood: 16, stone: 9, fiber: 8, flint: 5, coal: 3, hide: 4 });
-    chStageCamp(world, false);
-    chStageMoveNearCampfire(world);
+    // Day 4, 15:10, the craft book open with a stocked pack.
+    world.day = 4; world.time = 55; world.weather = 'clear';
     world.bookOpen = true;
-    var bear = chStageBear(world, 320, -140);
-    bear.state = 'rear';
-    bear.timer = 0.8;
-    var bd = chDist(bear.x, bear.y, p.x, p.y) || 1;
-    bear.dirX = (p.x - bear.x) / bd;
-    bear.dirY = (p.y - bear.y) / bd;
-    hintText = 'The crafting book — seventeen recipes to outlast the Hollow.';
+    world.bookPage = 0;
+    p.x = 700; p.y = 470;
+    AV_stageStructure(world, 'campfire', 640, 470, true);
+    AV_stageStructure(world, 'rack', 770, 470, false);
+    AV_stageStructure(world, 'beacon', 840, 470, false);
+    world.inv.wood = 40; world.inv.stone = 30; world.inv.fiber = 30;
+    world.inv.flint = 10; world.inv.berry = 10; world.inv.mushroom = 8;
+    world.inv.herb = 10; world.inv.fish = 5; world.inv.meat = 4;
+    world.inv.hide = 10; world.inv.coal = 10; world.inv.rope = 4;
+    world.gathered = 6; world.crafted = 6;
+    AV_stageMissionDone(world, 'fire');
+    AV_stageMissionDone(world, 'roof');
+    world.missionsDone = 2;
+    world.hint = 'The craft book is open — 28 recipes. Keys 1-9, 0 craft.';
   } else if (name === 'end') {
-    world.day = 7;
-    world.time = 118;
-    world.weather = 'fog';
-    chStageStock(world, { wood: 30, stone: 14, fiber: 13, flint: 3, coal: 2, rope: 2 });
-    chStageCamp(world, false);
-    chStageCraftAt(world, 15, 0, -1);
-    chCraft(world, 16);
-    chStageMoveNearCampfire(world);
-    world.stats.gathered = 120;
-    world.stats.craftedCount = 16;
-    world.stats.mealsCooked = 9;
-    world.stats.fishCaught = 6;
-    world.stats.wolvesRepelled = 5;
-    world.stats.boarsDodged = 3;
-    world.stats.wispsBanished = 4;
-    world.stats.bearsScared = 1;
-    for (var mi = 0; mi < world.missions.length; mi++) {
-      world.missions[mi].done = true;
-    }
-    world.elapsed = 1180;
-    world.dawnCount = 6;
-    /* Victory only — setting over as well would show the game-over
-       screen instead of the victory screen (hud.js checks victory first,
-       but a victory shot should not be marked over at all). */
+    // Day 7, 01:40 — victory. The beacon burns, the score is staged.
+    world.day = 7; world.time = 118; world.weather = 'clear';
+    p.x = 700; p.y = 520;
+    AV_stageStructure(world, 'campfire', 640, 470, true);
+    AV_stageStructure(world, 'leanto', 780, 440, false);
+    AV_stageStructure(world, 'beacon', 700, 430, true);
+    world.beaconLit = true;
     world.victory = true;
-    world.over = false;
-    world.overReason = 'The beacon burns — rescue is coming.';
-    hintText = 'Day 7 — the beacon is lit. You survived Cinderhollow.';
-    result = 'over';
+    world.over = true;
+    world.overReason = 'victory';
+    world.gathered = 120; world.crafted = 16; world.mealsCooked = 9;
+    world.fishCaught = 6; world.wolvesRepelled = 5; world.boarsDodged = 3;
+    world.wispsBanished = 4; world.bearsScared = 1;
+    world.missionsDone = 7;
+    for (var m = 0; m < world.missions.length; m++) world.missions[m].done = true;
+    var honours = ['firstblood', 'trapper', 'anglerluck', 'nightowl', 'stagslayer', 'beaconkeeper'];
+    for (var h = 0; h < honours.length; h++) AV_stageHonour(world, honours[h]);
+    world.health = 92; world.hunger = 88; world.thirst = 85; world.warmth = 90;
+    world.hint = 'The Ember Beacon burns — rescue is coming.';
   } else {
-    /* 'day' — and any unknown name falls back to the same staging. */
-    world.day = 3;
-    world.time = 38;
-    world.weather = 'clear';
-    chStageStock(world, {
-      wood: 14, stone: 8, fiber: 5, berry: 7, mushroom: 4, herb: 3,
-      flint: 4, coal: 2
-    });
-    /* Axe already owned (set directly: stock leaves too little wood to
-       craft axe + campfire + shelter in one staging pass). */
-    p.axe = true;
-    world.inv.axe = 1;
-    chStageCamp(world, false);
-    chStageMoveNearCampfire(world);
-    chStageNode(world, 'tree', 130, -40, 3);
-    chStageNode(world, 'bush', 190, 60, 1);
-    chStageNode(world, 'rock', -150, 30, 3);
-    chStageNode(world, 'herb', 80, -110, 1);
-    chStageNode(world, 'pond', -120, 130, Infinity);
-    var boar = chStageBoar(world, 240, -70);
-    boar.state = 'telegraph';
-    boar.timer = 0.6;
-    var od = chDist(boar.x, boar.y, p.x, p.y) || 1;
-    boar.dirX = (p.x - boar.x) / od;
-    boar.dirY = (p.y - boar.y) / od;
-    boar.chargeX = p.x;
-    boar.chargeY = p.y;
-    hintText = 'Day 3 — your camp stands. Gather, craft, and ready the beacon.';
+    // Unknown shot name: leave the fresh day-1 world as-is.
+    world.hint = 'Ashenvale — survive 7 days and light the Ember Beacon.';
   }
 
-  /* Suppress the auto-spawner for this staged phase. */
-  world.chSpawnStamp = world.day + (world.time >= CH_NIGHT_START ? 'N' : 'D');
-
-  if (result === 'over') {
-    world.floats = [];
-    world.particles = [];
-  } else {
-    chStageSettle(world, 15);
-  }
-  /* Re-apply the staged hint last: settle steps may have completed a
-     mission or logged an event, either of which overwrites the hint. */
-  if (hintText && typeof chSetHint === 'function') {
-    chSetHint(world, hintText, 999);
-  }
-  if (typeof chScore === 'function') { world.score = chScore(world); }
-  return result;
+  AV_stageFinish(world);
+  return world;
 }
