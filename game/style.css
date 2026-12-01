@@ -1,25 +1,52 @@
-/* Emberwood — Survive the Hollow: the page around the canvas. */
-html, body {
+/* Emberwood — Survive the Hollow: page chrome around the canvas. */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
   margin: 0;
-  height: 100%;
-  overflow: hidden;
-  background: #101a10;
+  padding: 0;
+  background: #141007;
+  color: #fff3d0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-#game {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+
+body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+main {
+  line-height: 0;
+  text-align: center;
+}
+
+canvas {
   display: block;
-  touch-action: none;
-  cursor: crosshair;
+  width: min(1280px, 100vw);
+  height: auto;
+  background: #3f6d38;
+  /* Outline, not border: a border would make the canvas 4px taller than
+     the 720px viewport and force scrollbars that clip the HUD. */
+  outline: 2px solid #c98a2e;
+  outline-offset: -2px;
+  border-radius: 6px;
 }
-/* Read aloud, never shown: the status line screen readers announce. */
+
+/* Screen-reader only: the status line is announced, never shown. */
+.visually-hidden,
 #status {
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
+  padding: 0;
   overflow: hidden;
-  clip-path: inset(50%);
+  clip: rect(0 0 0 0);
   white-space: nowrap;
+  border: 0;
 }

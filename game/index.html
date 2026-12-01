@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -7,13 +7,18 @@
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<canvas id="game" width="1280" height="720" aria-label="Emberwood: a survival game. Gather wood, stone and food by day, build a campfire before dark, and keep the gloomwolves out of the firelight."></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<main>
+  <h1 class="visually-hidden">Emberwood — Survive the Hollow</h1>
+  <canvas id="game" width="1280" height="720"
+    aria-label="Emberwood: a survival game. Gather wood, stone and food by day, build a campfire before dark, and keep the gloomwolves out of the firelight."></canvas>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
 <script src="./src/config.js"></script>
 <script src="./src/random.js"></script>
 <script src="./src/world.js"></script>
 <script src="./src/player.js"></script>
 <script src="./src/crafting.js"></script>
+<script src="./src/missions.js"></script>
 <script src="./src/enemies.js"></script>
 <script src="./src/render.js"></script>
 <script src="./src/hud.js"></script>
