@@ -1,52 +1,47 @@
-/* Emberwood — Survive the Hollow: page chrome around the canvas. */
+/* Cinderhollow — Seven Days to the Beacon (round 3) */
+* { box-sizing: border-box; }
 
-* {
-  box-sizing: border-box;
-}
-
-html,
 body {
   margin: 0;
-  padding: 0;
-  background: #141007;
-  color: #fff3d0;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-
-body {
+  background: #0d1117;
+  color: #e8e0d0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 main {
-  line-height: 0;
-  text-align: center;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 16px;
 }
 
-canvas {
+canvas#game {
   display: block;
-  width: min(1280px, 100vw);
+  width: 100%;
+  max-width: 1280px;
   height: auto;
-  background: #3f6d38;
-  /* Outline, not border: a border would make the canvas 4px taller than
-     the 720px viewport and force scrollbars that clip the HUD. */
-  outline: 2px solid #c98a2e;
-  outline-offset: -2px;
-  border-radius: 6px;
+  margin: 0 auto;
+  background: #1a2b1a;
+  border: 2px solid #3a4a2e;
+  border-radius: 8px;
 }
 
-/* Screen-reader only: the status line is announced, never shown. */
-.visually-hidden,
-#status {
+p#status {
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #c9c2b2;
+  margin: 12px 0 0;
+}
+
+.visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
   margin: -1px;
   padding: 0;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
 }
