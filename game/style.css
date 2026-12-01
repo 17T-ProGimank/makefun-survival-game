@@ -1,47 +1,42 @@
-/* Cinderhollow — Seven Days to the Beacon (round 3) */
+/* Ashenvale — page chrome. Dark, centred, readable. */
 * { box-sizing: border-box; }
-
+html, body { margin: 0; padding: 0; }
 body {
-  margin: 0;
-  background: #0d1117;
-  color: #e8e0d0;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  min-height: 100vh;
+  background: #0d0f0c;
+  color: #e8e4d8;
+  font-family: Georgia, "Times New Roman", serif;
+  text-align: center;
+  padding: 12px 8px 24px;
 }
-
-main {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 16px;
+h1 {
+  font-size: 26px;
+  letter-spacing: 1px;
+  color: #f2b544;
+  margin: 6px 0 10px;
+  text-shadow: 0 2px 8px rgba(242, 181, 68, 0.35);
 }
-
 canvas#game {
   display: block;
-  width: 100%;
-  max-width: 1280px;
-  height: auto;
   margin: 0 auto;
-  background: #1a2b1a;
-  border: 2px solid #3a4a2e;
-  border-radius: 8px;
+  background: #1c2b1a;
+  border: 3px solid #4a3a22;
+  border-radius: 6px;
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.8);
+  max-width: 100%;
+  height: auto;
 }
-
 p#status {
-  text-align: center;
-  font-size: 15px;
-  line-height: 1.5;
-  color: #c9c2b2;
-  margin: 12px 0 0;
+  font-family: Verdana, Geneva, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #cfc9b8;
+  margin: 12px auto 4px;
+  max-width: 900px;
 }
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+p#goal {
+  font-size: 15px;
+  font-style: italic;
+  color: #f2b544;
+  margin: 4px auto 0;
+  max-width: 900px;
 }
