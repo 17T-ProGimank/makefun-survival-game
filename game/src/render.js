@@ -1,657 +1,587 @@
-// Emberwood: the renderer. One clear job: turn the world into a picture —
-// the autumn forest, its creatures, the firelight, and the weather — in
-// one hand-drawn canvas style. It never changes the rules, only shows them.
 'use strict';
+/* Emberwood — canvas 2D rendering: world, creatures, lighting, overlays.
+   Classic script, loaded after enemies.js. Uses ewLightLevel, ewIsNight,
+   ewIsDusk, ewClockText, ewScore, ewMissionsDone, EW_ constants. */
 
-var EW_LIGHT_CANVAS = null;
-
-/** Camera: follow the player, clamped to the Hollow's edges. */
 function ewCamera(world) {
+  var x = world.player.x - EW_VIEW_W / 2;
+  var y = world.player.y - EW_VIEW_H / 2;
   return {
-    x: ewClamp(world.player.x - EW_VIEW_W / 2, 0, EW_WORLD_W - EW_VIEW_W),
-    y: ewClamp(world.player.y - EW_VIEW_H / 2, 0, EW_WORLD_H - EW_VIEW_H),
+    x: ewClamp(x, 0, EW_WORLD_W - EW_VIEW_W),
+    y: ewClamp(y, 0, EW_WORLD_H - EW_VIEW_H)
   };
 }
 
-/** Draw the whole world frame: ground, pond, nodes, buildings, creatures. */
-function ewDrawWorld(ctx, world, camera) {
-  var light = ewLightLevel(world);
-  var t = world.time;
-  ctx.save();
-  ctx.translate(-camera.x, -camera.y);
+function ewEllipse(ctx, x, y, rx, ry) {
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
 
-  ewDrawGround(ctx, world, camera, light, t);
-  ewDrawPond(ctx, world);
-
-  // Painter's order: everything that stands on the ground, sorted by feet.
-  var drawables = [];
+function ewPoly(ctx, pts) {
   var i;
-  for (i = 0; i < world.resources.length; i += 1) {
-    var r = world.resources[i];
-    if (r.alive) drawables.push({ y: r.y, kind: 'resource', item: r });
-  }
-  for (i = 0; i < world.structures.length; i += 1) {
-    drawables.push({ y: world.structures[i].y, kind: 'structure', item: world.structures[i] });
-  }
-  for (i = 0; i < world.boars.length; i += 1) {
-    drawables.push({ y: world.boars[i].y, kind: 'boar', item: world.boars[i] });
-  }
-  for (i = 0; i < world.wolves.length; i += 1) {
-    drawables.push({ y: world.wolves[i].y, kind: 'wolf', item: world.wolves[i] });
-  }
-  drawables.push({ y: world.player.y, kind: 'player', item: world.player });
-  drawables.sort(function (a, b) { return a.y - b.y; });
-  for (i = 0; i < drawables.length; i += 1) {
-    var d = drawables[i];
-    if (d.kind === 'resource') ewDrawResource(ctx, d.item, world);
-    else if (d.kind === 'structure') ewDrawStructure(ctx, d.item, world);
-    else if (d.kind === 'boar') ewDrawBoar(ctx, d.item, world);
-    else if (d.kind === 'wolf') ewDrawWolf(ctx, d.item, world);
-    else ewDrawPlayer(ctx, world);
-  }
-
-  ewDrawParticles(ctx, world);
-  ewDrawFloats(ctx, world);
-  ctx.restore();
-
-  // Light and weather sit above the world, in screen space.
-  ewDrawLighting(ctx, world, camera, light);
-  ewDrawWeather(ctx, world, camera, light, t);
-}
-
-function ewDrawGround(ctx, world, camera, light, t) {
-  var g = ctx.createLinearGradient(0, camera.y, 0, camera.y + EW_VIEW_H);
-  var dayTop = '#5d8a45', dayBottom = '#476b34';
-  var nightTop = '#1d2f22', nightBottom = '#16241a';
-  function mix(a, b, k) {
-    var pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
-    var r = Math.round(((pa >> 16) & 255) * (1 - k) + ((pb >> 16) & 255) * k);
-    var gg = Math.round(((pa >> 8) & 255) * (1 - k) + ((pb >> 8) & 255) * k);
-    var bb = Math.round((pa & 255) * (1 - k) + (pb & 255) * k);
-    return 'rgb(' + r + ',' + gg + ',' + bb + ')';
-  }
-  var k = 1 - light;
-  g.addColorStop(0, mix(dayTop, nightTop, k));
-  g.addColorStop(1, mix(dayBottom, nightBottom, k));
-  ctx.fillStyle = g;
-  ctx.fillRect(camera.x, camera.y, EW_VIEW_W, EW_VIEW_H);
-
-  // Dusk warms the whole Hollow orange for a few minutes.
-  if (ewIsDusk(world)) {
-    var duskK = Math.sin(((t - EW_DAY_END) / (EW_DUSK_END - EW_DAY_END)) * Math.PI);
-    ctx.fillStyle = 'rgba(214, 110, 48,' + (duskK * 0.16).toFixed(3) + ')';
-    ctx.fillRect(camera.x, camera.y, EW_VIEW_W, EW_VIEW_H);
-  }
-
-  // Dirt patches.
-  ctx.fillStyle = EW_COLORS.dirt;
-  for (var i = 0; i < world.dirtPatches.length; i += 1) {
-    var dp = world.dirtPatches[i];
-    if (dp.x < camera.x - 150 || dp.x > camera.x + EW_VIEW_W + 150) continue;
-    ctx.save();
-    ctx.translate(dp.x, dp.y);
-    ctx.rotate(dp.rot);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, dp.rx, dp.ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  // Grass tufts: two strokes each, swaying a little with the wind.
-  ctx.strokeStyle = 'rgba(30, 70, 30, 0.55)';
-  ctx.lineWidth = 1.6;
-  var sway = Math.sin(t * 1.4) * 1.5;
-  for (var j = 0; j < world.grassTufts.length; j += 1) {
-    var gt = world.grassTufts[j];
-    if (gt.x < camera.x - 20 || gt.x > camera.x + EW_VIEW_W + 20) continue;
-    if (gt.y < camera.y - 20 || gt.y > camera.y + EW_VIEW_H + 20) continue;
-    ctx.beginPath();
-    ctx.moveTo(gt.x, gt.y);
-    ctx.lineTo(gt.x - 3 + sway, gt.y - gt.tall);
-    ctx.moveTo(gt.x + 3, gt.y);
-    ctx.lineTo(gt.x + 5 + sway, gt.y - gt.tall * 0.8);
-    ctx.stroke();
-  }
-  // The world's edge: a dark treeline hems the Hollow in.
-  ctx.strokeStyle = 'rgba(20, 45, 22, 0.9)';
-  ctx.lineWidth = 26;
-  ctx.strokeRect(13, 13, EW_WORLD_W - 26, EW_WORLD_H - 26);
-}
-
-function ewDrawPond(ctx, world) {
-  var pond = world.pond;
-  ctx.fillStyle = EW_COLORS.pondDeep;
   ctx.beginPath();
-  ctx.ellipse(pond.x, pond.y, pond.rx, pond.ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = EW_COLORS.pond;
-  ctx.beginPath();
-  ctx.ellipse(pond.x, pond.y, pond.rx - 14, pond.ry - 10, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.ellipse(pond.x - 30, pond.y - 18, 60, 16, -0.3, 0.2, 2.4);
-  ctx.stroke();
-  // Reeds at the pond's edge.
-  ctx.strokeStyle = '#3a6b2f';
-  ctx.lineWidth = 2;
-  for (var i = 0; i < 9; i += 1) {
-    var a = (i / 9) * Math.PI * 2;
-    var rx = pond.x + Math.cos(a) * (pond.rx - 4);
-    var ry = pond.y + Math.sin(a) * (pond.ry - 4);
-    ctx.beginPath();
-    ctx.moveTo(rx, ry);
-    ctx.lineTo(rx + 4, ry - 16);
-    ctx.stroke();
-  }
-}
-
-function ewDrawResource(ctx, r, world) {
-  var bob = Math.sin(world.time * 2 + r.phase) * 1.5;
-  if (r.kind === 'tree') {
-    var h = 74;
-    ctx.fillStyle = EW_COLORS.trunk;
-    ctx.fillRect(r.x - 5, r.y - 26, 10, 26);
-    var tiers = [[-30, 30], [-24, 24], [-17, 18]];
-    var colors = [EW_COLORS.pineDark, EW_COLORS.pine, EW_COLORS.pineLight];
-    for (var i = 0; i < 3; i += 1) {
-      ctx.fillStyle = colors[i];
-      ctx.beginPath();
-      ctx.moveTo(r.x - tiers[i][1], r.y - 22 - i * 18);
-      ctx.lineTo(r.x, r.y - 22 - i * 18 - 26);
-      ctx.lineTo(r.x + tiers[i][1], r.y - 22 - i * 18);
-      ctx.closePath();
-      ctx.fill();
-    }
-    // Amber leaves caught in the branches.
-    ctx.fillStyle = EW_COLORS.leafAmber;
-    ctx.beginPath();
-    ctx.arc(r.x - 14, r.y - 52, 3, 0, Math.PI * 2);
-    ctx.arc(r.x + 12, r.y - 38, 3, 0, Math.PI * 2);
-    ctx.fill();
-    if (r.hp < r.maxHp) ewDrawHpPips(ctx, r.x, r.y - h - 6, r.hp, r.maxHp);
-  } else if (r.kind === 'rock') {
-    ctx.fillStyle = EW_COLORS.rockDark;
-    ctx.beginPath();
-    ctx.moveTo(r.x - 20, r.y);
-    ctx.lineTo(r.x - 12, r.y - 22);
-    ctx.lineTo(r.x + 8, r.y - 26);
-    ctx.lineTo(r.x + 20, r.y - 6);
-    ctx.lineTo(r.x + 14, r.y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = EW_COLORS.rock;
-    ctx.beginPath();
-    ctx.moveTo(r.x - 12, r.y - 20);
-    ctx.lineTo(r.x + 8, r.y - 24);
-    ctx.lineTo(r.x + 16, r.y - 8);
-    ctx.lineTo(r.x - 8, r.y - 4);
-    ctx.closePath();
-    ctx.fill();
-    if (r.hp < r.maxHp) ewDrawHpPips(ctx, r.x, r.y - 34, r.hp, r.maxHp);
-  } else if (r.kind === 'bush') {
-    ctx.fillStyle = '#2f6b2a';
-    ctx.beginPath();
-    ctx.arc(r.x - 12, r.y - 6, 12, 0, Math.PI * 2);
-    ctx.arc(r.x + 10, r.y - 8, 13, 0, Math.PI * 2);
-    ctx.arc(r.x, r.y - 16, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = EW_COLORS.berry;
-    for (var b = 0; b < 5; b += 1) {
-      var ba = r.phase + b * 1.3;
-      ctx.beginPath();
-      ctx.arc(r.x + Math.cos(ba) * 11, r.y - 10 + Math.sin(ba) * 7 + bob * 0.3, 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (r.hp < r.maxHp) ewDrawHpPips(ctx, r.x, r.y - 32, r.hp, r.maxHp);
-  } else if (r.kind === 'mushroom') {
-    for (var m = 0; m < 3; m += 1) {
-      var mx = r.x - 10 + m * 10;
-      ctx.fillStyle = '#e8dcc0';
-      ctx.fillRect(mx - 2, r.y - 8, 4, 8);
-      ctx.fillStyle = EW_COLORS.mushroomCap;
-      ctx.beginPath();
-      ctx.arc(mx, r.y - 8, 7, Math.PI, 0);
-      ctx.fill();
-      ctx.fillStyle = '#f5ead0';
-      ctx.fillRect(mx - 3, r.y - 10, 2, 2);
-      ctx.fillRect(mx + 2, r.y - 11, 2, 2);
-    }
-  } else if (r.kind === 'fern') {
-    ctx.strokeStyle = '#4d8a3f';
-    ctx.lineWidth = 2;
-    for (var f = 0; f < 5; f += 1) {
-      var fa = -0.9 + f * 0.45;
-      ctx.beginPath();
-      ctx.moveTo(r.x, r.y);
-      ctx.quadraticCurveTo(r.x + Math.sin(fa) * 8, r.y - 12, r.x + Math.sin(fa) * 18, r.y - 22 - Math.abs(f - 2) * -2);
-      ctx.stroke();
-    }
-  }
-}
-
-function ewDrawHpPips(ctx, x, y, hp, maxHp) {
-  for (var i = 0; i < maxHp; i += 1) {
-    ctx.fillStyle = i < hp ? '#ffd76a' : 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.arc(x - (maxHp - 1) * 5 + i * 10, y, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function ewDrawStructure(ctx, s, world) {
-  if (s.kind === 'campfire') {
-    // Stone ring.
-    ctx.fillStyle = EW_COLORS.rock;
-    for (var i = 0; i < 7; i += 1) {
-      var a = (i / 7) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.arc(s.x + Math.cos(a) * 20, s.y + Math.sin(a) * 9, 5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Crossed logs.
-    ctx.strokeStyle = EW_COLORS.trunk;
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(s.x - 12, s.y + 4);
-    ctx.lineTo(s.x + 12, s.y - 4);
-    ctx.moveTo(s.x + 12, s.y + 4);
-    ctx.lineTo(s.x - 12, s.y - 4);
-    ctx.stroke();
-    // Flame: three flickering tongues.
-    var flick = Math.sin(world.time * 9 + s.phase) * 2 + Math.sin(world.time * 23 + s.phase * 2) * 1.2;
-    var flames = [
-      { h: 30 + flick, w: 12, color: EW_COLORS.fireEdge },
-      { h: 22 + flick * 0.8, w: 9, color: EW_COLORS.fireMid },
-      { h: 14 + flick * 0.6, w: 6, color: EW_COLORS.fireCore },
-    ];
-    for (var f = 0; f < 3; f += 1) {
-      var fl = flames[f];
-      ctx.fillStyle = fl.color;
-      ctx.beginPath();
-      ctx.moveTo(s.x - fl.w, s.y - 4);
-      ctx.quadraticCurveTo(s.x - fl.w * 0.6, s.y - fl.h * 0.7, s.x + flick * 0.5, s.y - fl.h);
-      ctx.quadraticCurveTo(s.x + fl.w * 0.6, s.y - fl.h * 0.7, s.x + fl.w, s.y - 4);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (s.kind === 'shelter') {
-    // Lean-to: an A-frame of poles under a thatch of amber leaves.
-    ctx.strokeStyle = EW_COLORS.trunk;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(s.x - 30, s.y + 6);
-    ctx.lineTo(s.x, s.y - 34);
-    ctx.lineTo(s.x + 30, s.y + 6);
-    ctx.moveTo(s.x - 18, s.y + 6);
-    ctx.lineTo(s.x - 6, s.y - 20);
-    ctx.moveTo(s.x + 18, s.y + 6);
-    ctx.lineTo(s.x + 6, s.y - 20);
-    ctx.stroke();
-    ctx.fillStyle = EW_COLORS.leafAmber;
-    ctx.beginPath();
-    ctx.moveTo(s.x - 34, s.y - 2);
-    ctx.lineTo(s.x, s.y - 40);
-    ctx.lineTo(s.x + 34, s.y - 2);
-    ctx.lineTo(s.x + 22, s.y - 2);
-    ctx.lineTo(s.x, s.y - 30);
-    ctx.lineTo(s.x - 22, s.y - 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = EW_COLORS.leafRed;
-    ctx.beginPath();
-    ctx.moveTo(s.x - 20, s.y - 12);
-    ctx.lineTo(s.x, s.y - 34);
-    ctx.lineTo(s.x + 20, s.y - 12);
-    ctx.closePath();
-    ctx.fill();
-    // A bedroll inside, where the healing happens.
-    ctx.fillStyle = '#7a5a38';
-    ctx.fillRect(s.x - 14, s.y + 2, 28, 6);
-  }
-}
-
-function ewDrawWolf(ctx, w, world) {
-  var bob = Math.abs(Math.sin(w.walkPhase)) * 2;
-  var size = w.alpha ? 1.35 : 1;
-  ctx.save();
-  ctx.translate(w.x, w.y - bob);
-  ctx.scale(size, size);
-  var dir = world.player.x >= w.x ? 1 : -1;
-  ctx.scale(dir, 1);
-  // Tail, body, head, ears — one grey shape with a darker back.
-  ctx.fillStyle = w.alpha ? EW_COLORS.alpha : EW_COLORS.wolf;
-  ctx.beginPath();
-  ctx.moveTo(-16, -6);
-  ctx.quadraticCurveTo(-26, -12, -24, -2);
-  ctx.quadraticCurveTo(-20, 2, -14, 0);
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
   ctx.closePath();
   ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(0, -8, 17, 9, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = w.alpha ? '#3a3a44' : EW_COLORS.wolfDark;
-  ctx.beginPath();
-  ctx.ellipse(-2, -12, 14, 5, 0, Math.PI, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(15, -14, 8, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(10, -20);
-  ctx.lineTo(13, -27);
-  ctx.lineTo(17, -20);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(16, -20);
-  ctx.lineTo(20, -27);
-  ctx.lineTo(23, -19);
-  ctx.closePath();
-  ctx.fill();
-  // Snout and legs.
-  ctx.fillStyle = w.alpha ? EW_COLORS.alpha : EW_COLORS.wolf;
-  ctx.beginPath();
-  ctx.moveTo(20, -16);
-  ctx.lineTo(28, -12);
-  ctx.lineTo(20, -9);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = w.alpha ? EW_COLORS.alpha : EW_COLORS.wolf;
-  ctx.lineWidth = 3;
-  var step = Math.sin(w.walkPhase) * 4;
-  ctx.beginPath();
-  ctx.moveTo(-10, -2);
-  ctx.lineTo(-10 + step, 6);
-  ctx.moveTo(8, -2);
-  ctx.lineTo(8 - step, 6);
-  ctx.stroke();
-  // Eyes glow — amber for the pack, red for the alpha.
-  ctx.fillStyle = w.alpha ? '#ff4a3c' : '#ffd76a';
-  ctx.beginPath();
-  ctx.arc(16, -16, 2.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-  if (w.state === 'lunge') {
-    ctx.fillStyle = '#ff4a3c';
-    ctx.font = 'bold 13px Trebuchet MS, Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('!', w.x, w.y - 34);
-  }
 }
 
-function ewDrawBoar(ctx, b, world) {
-  var bob = Math.abs(Math.sin(b.walkPhase)) * 1.5;
-  ctx.save();
-  ctx.translate(b.x, b.y - bob);
-  ctx.scale(b.dirX, 1);
-  ctx.fillStyle = EW_COLORS.boar;
-  ctx.beginPath();
-  ctx.ellipse(0, -8, 18, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(17, -12, 9, 0, Math.PI * 2);
-  ctx.fill();
-  // Bristled back and snout.
-  ctx.strokeStyle = '#4a3421';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-14, -16);
-  ctx.lineTo(-8, -24);
-  ctx.lineTo(-2, -17);
-  ctx.lineTo(4, -24);
-  ctx.lineTo(10, -17);
-  ctx.stroke();
-  ctx.fillStyle = '#8a6a48';
-  ctx.beginPath();
-  ctx.ellipse(25, -10, 4, 3, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Tusks.
-  ctx.strokeStyle = '#f5ead0';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(22, -6);
-  ctx.quadraticCurveTo(27, -10, 26, -14);
-  ctx.stroke();
-  ctx.strokeStyle = EW_COLORS.boar;
-  ctx.lineWidth = 3;
-  var step = Math.sin(b.walkPhase) * 3;
-  ctx.beginPath();
-  ctx.moveTo(-10, 0);
-  ctx.lineTo(-10 + step, 8);
-  ctx.moveTo(9, 0);
-  ctx.lineTo(9 - step, 8);
-  ctx.stroke();
-  ctx.fillStyle = '#1a1a1a';
-  ctx.beginPath();
-  ctx.arc(18, -14, 2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-  if (b.state === 'telegraph') {
-    ctx.fillStyle = '#ff4a3c';
-    ctx.font = 'bold 15px Trebuchet MS, Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('!', b.x, b.y - 36);
-  }
-}
-
-function ewDrawPlayer(ctx, world) {
-  var p = world.player;
-  var bob = Math.abs(Math.sin(p.walkPhase)) * 2;
-  var swing = p.swing > 0 ? Math.sin((1 - p.swing / EW_SWING_SECONDS) * Math.PI) : 0;
-  ctx.save();
-  ctx.translate(p.x, p.y - bob);
-  // Hurt flash: a red ring.
-  if (p.hurtFlash > 0) {
-    ctx.strokeStyle = 'rgba(255, 74, 60,' + (p.hurtFlash * 1.4).toFixed(2) + ')';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(0, -14, 24, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.3)';
-  ctx.beginPath();
-  ctx.ellipse(0, 2, 13, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Cloak.
-  ctx.fillStyle = EW_COLORS.playerCloak;
-  ctx.beginPath();
-  ctx.moveTo(-11, 2);
-  ctx.quadraticCurveTo(-13, -16, 0, -20);
-  ctx.quadraticCurveTo(13, -16, 11, 2);
-  ctx.closePath();
-  ctx.fill();
-  // Hood and face shadow.
-  ctx.fillStyle = EW_COLORS.playerHood;
-  ctx.beginPath();
-  ctx.arc(0, -22, 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#2a1a10';
-  ctx.beginPath();
-  ctx.arc(p.dirX * 2, -21, 5.5, 0, Math.PI * 2);
-  ctx.fill();
-  // Eyes: two warm dots in the dark of the hood.
-  ctx.fillStyle = '#ffd76a';
-  ctx.beginPath();
-  ctx.arc(p.dirX * 2 - 2, -21, 1.2, 0, Math.PI * 2);
-  ctx.arc(p.dirX * 2 + 2, -21, 1.2, 0, Math.PI * 2);
-  ctx.fill();
-  // The swing: an axe arc when gathering, a hand reaching otherwise.
-  if (swing > 0) {
-    ctx.save();
-    ctx.rotate((p.dirX >= 0 ? 1 : -1) * swing * 1.2 - 0.6);
-    ctx.strokeStyle = '#8a6a48';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(p.dirX * 10, -12);
-    ctx.lineTo(p.dirX * 22, -22);
-    ctx.stroke();
-    if (p.axe) {
-      ctx.fillStyle = '#b9b9c0';
-      ctx.beginPath();
-      ctx.moveTo(p.dirX * 22, -22);
-      ctx.lineTo(p.dirX * 30, -18);
-      ctx.lineTo(p.dirX * 24, -12);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-  // A lit torch in the off-hand at night.
-  if (p.torch && ewLightLevel(world) < 0.6) {
-    var flick = Math.sin(world.time * 11) * 1.5;
-    ctx.fillStyle = EW_COLORS.fireMid;
-    ctx.beginPath();
-    ctx.arc(-p.dirX * 14, -16 + flick * 0.3, 4 + flick * 0.4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function ewDrawParticles(ctx, world) {
-  for (var i = 0; i < world.particles.length; i += 1) {
-    var p = world.particles[i];
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
+function ewRenderGround(world, ctx) {
+  var i, t, p;
+  ctx.fillStyle = '#4a7a3d';
+  ctx.fillRect(0, 0, EW_WORLD_W, EW_WORLD_H);
+  for (i = 0; i < 46; i++) {
+    var r = ewMulberry32(world.seed + i * 31 + 7);
+    ctx.fillStyle = (i % 2 === 0) ? '#557f3a' : '#3f6d38';
+    ctx.globalAlpha = 0.55;
+    ewEllipse(ctx, ewRand(r, 0, EW_WORLD_W), ewRand(r, 0, EW_WORLD_H),
+      ewRand(r, 120, 300), ewRand(r, 80, 190));
   }
   ctx.globalAlpha = 1;
-  // Fireflies drift through the dark.
-  if (ewLightLevel(world) < 0.5) {
-    for (var j = 0; j < world.fireflies.length; j += 1) {
-      var f = world.fireflies[j];
-      var glow = 0.4 + 0.6 * Math.abs(Math.sin(world.time * f.speed + f.phase));
-      ctx.globalAlpha = glow * 0.9;
-      ctx.fillStyle = '#d8f79a';
-      ctx.beginPath();
-      ctx.arc(f.x + Math.sin(world.time * 0.3 + f.phase) * 14, f.y + Math.cos(world.time * 0.23 + f.phase) * 10, 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
+  for (i = 0; i < world.dirtPatches.length; i++) {
+    p = world.dirtPatches[i];
+    ctx.fillStyle = '#7a5a38';
+    ewEllipse(ctx, p.x, p.y, p.rx || p.r || 60, p.ry || p.r || 40);
+    ctx.fillStyle = '#6b4e2f';
+    ewEllipse(ctx, p.x + 8, p.y + 6, (p.rx || p.r || 60) * 0.6, (p.ry || p.r || 40) * 0.55);
+  }
+  for (i = 0; i < world.flowers.length; i++) {
+    p = world.flowers[i];
+    ctx.fillStyle = p.color || ((i % 3 === 0) ? '#e8a33d' : (i % 3 === 1) ? '#e8f5a8' : '#c98a2e');
+    ewEllipse(ctx, p.x, p.y, 4, 4);
+    ctx.fillStyle = '#fff3d0';
+    ewEllipse(ctx, p.x - 1, p.y - 1, 1.6, 1.6);
+  }
+  ctx.strokeStyle = '#3c7340';
+  ctx.lineWidth = 2;
+  for (i = 0; i < world.grassTufts.length; i++) {
+    t = world.grassTufts[i];
+    ctx.beginPath();
+    ctx.moveTo(t.x - 5, t.y);
+    ctx.lineTo(t.x - 7, t.y - 11);
+    ctx.moveTo(t.x, t.y);
+    ctx.lineTo(t.x, t.y - 13);
+    ctx.moveTo(t.x + 5, t.y);
+    ctx.lineTo(t.x + 7, t.y - 10);
+    ctx.stroke();
   }
 }
 
-function ewDrawFloats(ctx, world) {
-  ctx.font = 'bold 14px Trebuchet MS, Verdana, sans-serif';
+function ewRenderPond(world, ctx) {
+  var p = world.pond;
+  if (!p) return;
+  ctx.fillStyle = '#6b4e2f';
+  ewEllipse(ctx, p.x, p.y, p.rx + 14, p.ry + 12);
+  ctx.fillStyle = '#3f7d8c';
+  ewEllipse(ctx, p.x, p.y, p.rx, p.ry);
+  ctx.fillStyle = '#2f6470';
+  ewEllipse(ctx, p.x - 20, p.y + 12, p.rx * 0.62, p.ry * 0.58);
+  ctx.strokeStyle = 'rgba(255,243,208,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, p.rx * 0.7, p.ry * 0.62, 0, 0.4, 2.2);
+  ctx.stroke();
+}
+
+function ewRenderNode(world, ctx, n) {
+  var x = n.x, y = n.y, i;
+  if (!n.alive) return;
+  var chop = (n.hp < n.maxHp) ? 0.85 : 1;
+  if (n.kind === 'tree') {
+    ctx.fillStyle = '#5d4126';
+    ctx.fillRect(x - 7, y - 6, 14, 26);
+    ctx.fillStyle = '#2e5d33';
+    ewPoly(ctx, [[x - 44 * chop, y - 4], [x, y - 78 * chop], [x + 44 * chop, y - 4]]);
+    ctx.fillStyle = '#3c7340';
+    ewPoly(ctx, [[x - 36 * chop, y - 34], [x, y - 100 * chop], [x + 36 * chop, y - 34]]);
+    ctx.fillStyle = '#24492a';
+    ewPoly(ctx, [[x - 27 * chop, y - 62], [x, y - 122 * chop], [x + 27 * chop, y - 62]]);
+    ctx.fillStyle = '#c98a2e';
+    ewEllipse(ctx, x - 18, y - 52, 5, 5);
+    ewEllipse(ctx, x + 16, y - 40, 5, 5);
+    ctx.fillStyle = '#a8542e';
+    ewEllipse(ctx, x + 6, y - 74, 5, 5);
+    ewEllipse(ctx, x - 8, y - 88, 4, 4);
+  } else if (n.kind === 'rock') {
+    ctx.fillStyle = '#6e6e75';
+    ewPoly(ctx, [[x - 34, y + 14], [x - 26, y - 22], [x + 2, y - 34], [x + 30, y - 18], [x + 34, y + 14]]);
+    ctx.fillStyle = '#8d8d94';
+    ewPoly(ctx, [[x - 24, y + 10], [x - 18, y - 16], [x + 4, y - 26], [x + 22, y - 12], [x + 24, y + 10]]);
+    ctx.fillStyle = '#b9b9c0';
+    ewPoly(ctx, [[x - 12, y - 6], [x + 2, y - 20], [x + 14, y - 8], [x + 4, y + 2]]);
+  } else if (n.kind === 'bush') {
+    ctx.fillStyle = '#2e5d33';
+    ewEllipse(ctx, x, y - 8, 36, 26);
+    ctx.fillStyle = '#3c7340';
+    ewEllipse(ctx, x - 10, y - 16, 24, 18);
+    ewEllipse(ctx, x + 12, y - 12, 22, 16);
+    ctx.fillStyle = '#c23b4e';
+    for (i = 0; i < 6; i++) {
+      var bx = x - 24 + (i % 3) * 22, by = y - 26 + Math.floor(i / 3) * 16;
+      ewEllipse(ctx, bx, by, 5, 5);
+    }
+  } else if (n.kind === 'mushroom') {
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillRect(x - 5, y - 16, 10, 18);
+    ctx.fillStyle = '#c65a3a';
+    ctx.beginPath();
+    ctx.arc(x, y - 14, 20, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff3d0';
+    ewEllipse(ctx, x - 9, y - 22, 3, 3);
+    ewEllipse(ctx, x + 8, y - 26, 3, 3);
+    ewEllipse(ctx, x + 2, y - 18, 2.4, 2.4);
+  } else if (n.kind === 'fern') {
+    ctx.strokeStyle = '#3c7340';
+    ctx.lineWidth = 4;
+    for (i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + i * 10, y - 18, x + i * 15, y - 34 - Math.abs(i) * -2);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#7ec850';
+    ctx.lineWidth = 2;
+    for (i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + i * 8, y - 14, x + i * 12, y - 28);
+      ctx.stroke();
+    }
+  } else if (n.kind === 'herb') {
+    ctx.strokeStyle = '#7ec850';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(x - 14, y); ctx.lineTo(x + 14, y);
+    ctx.moveTo(x, y - 14); ctx.lineTo(x, y + 4);
+    ctx.stroke();
+    ctx.fillStyle = '#e8f5a8';
+    ewEllipse(ctx, x - 10, y - 12, 4, 4);
+    ewEllipse(ctx, x + 10, y - 12, 4, 4);
+    ewEllipse(ctx, x, y - 18, 5, 5);
+  }
+}
+
+function ewRenderStructure(world, ctx, s) {
+  var i, x = s.x, y = s.y;
+  if (s.kind === 'campfire') {
+    var flick = Math.sin(world.elapsed * 9) * 0.12 + Math.sin(world.elapsed * 23) * 0.08;
+    ctx.fillStyle = '#6e6e75';
+    for (i = 0; i < 7; i++) {
+      var a = (i / 7) * Math.PI * 2;
+      ewEllipse(ctx, x + Math.cos(a) * 30, y + Math.sin(a) * 16, 8, 7);
+    }
+    ctx.strokeStyle = '#5d4126';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(x - 20, y + 6); ctx.lineTo(x + 20, y - 4);
+    ctx.moveTo(x - 20, y - 4); ctx.lineTo(x + 20, y + 6);
+    ctx.stroke();
+    ctx.fillStyle = '#e85d26';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 52 - flick * 30);
+    ctx.quadraticCurveTo(x + 20, y - 18, x + 12, y + 2);
+    ctx.quadraticCurveTo(x, y + 10, x - 12, y + 2);
+    ctx.quadraticCurveTo(x - 20, y - 18, x, y - 52 - flick * 30);
+    ctx.fill();
+    ctx.fillStyle = '#ff9a3c';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 40 - flick * 22);
+    ctx.quadraticCurveTo(x + 13, y - 14, x + 8, y + 2);
+    ctx.quadraticCurveTo(x, y + 8, x - 8, y + 2);
+    ctx.quadraticCurveTo(x - 13, y - 14, x, y - 40 - flick * 22);
+    ctx.fill();
+    ctx.fillStyle = '#ffd76a';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 26 - flick * 14);
+    ctx.quadraticCurveTo(x + 8, y - 10, x + 5, y + 2);
+    ctx.quadraticCurveTo(x, y + 6, x - 5, y + 2);
+    ctx.quadraticCurveTo(x - 8, y - 10, x, y - 26 - flick * 14);
+    ctx.fill();
+  } else if (s.kind === 'shelter') {
+    ctx.fillStyle = '#5d4126';
+    ewPoly(ctx, [[x - 52, y + 18], [x, y - 62], [x + 52, y + 18]]);
+    ctx.fillStyle = '#3c7340';
+    ewPoly(ctx, [[x - 44, y + 14], [x, y - 52], [x + 44, y + 14]]);
+    ctx.strokeStyle = '#2e5d33';
+    ctx.lineWidth = 5;
+    for (i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x + i * 18, y - 52 + Math.abs(i) * 14);
+      ctx.lineTo(x + i * 22, y + 14);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#3a2a4d';
+    ewPoly(ctx, [[x - 34, y + 18], [x, y - 30], [x + 34, y + 18]]);
+  } else if (s.kind === 'spikes') {
+    ctx.fillStyle = '#5d4126';
+    for (i = -2; i <= 2; i++) {
+      var sx = x + i * 16;
+      ewPoly(ctx, [[sx - 6, y + 10], [sx, y - 26 - Math.abs(i) * -3], [sx + 6, y + 10]]);
+    }
+    ctx.fillStyle = '#7a5a38';
+    ewEllipse(ctx, x, y + 12, 40, 8);
+  }
+}
+
+function ewRenderBoar(world, ctx, b) {
+  var x = b.x, y = b.y, leg = Math.sin(b.walkPhase) * 6;
+  var dir = (b.dirX < 0) ? -1 : 1;
+  ctx.fillStyle = '#6e4f35';
+  ewEllipse(ctx, x, y - 16, 34, 22);
+  ewEllipse(ctx, x + dir * 30, y - 22, 15, 13);
+  ctx.fillStyle = '#5d4126';
+  ewEllipse(ctx, x + dir * 42, y - 20, 8, 6);
+  ctx.fillStyle = '#fff3d0';
+  ewPoly(ctx, [[x + dir * 34, y - 30], [x + dir * 40, y - 26], [x + dir * 34, y - 24]]);
+  ctx.fillStyle = '#4a3826';
+  ctx.fillRect(x - 24 + leg, y + 2, 8, 14);
+  ctx.fillRect(x + 16 - leg, y + 2, 8, 14);
+  ctx.fillRect(x - 8 - leg, y + 2, 8, 14);
+  ctx.fillRect(x + 26 + leg, y + 2, 8, 14);
+  ctx.fillStyle = '#4a3826';
+  ewEllipse(ctx, x - dir * 34, y - 18, 6, 10);
+  if (b.state === 'telegraph') {
+    ctx.fillStyle = '#ff5a4a';
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('!', x, y - 62);
+  }
+}
+
+function ewRenderWolf(world, ctx, w) {
+  var x = w.x, y = w.y, s = w.alpha ? 1.25 : 1;
+  var leg = Math.sin(w.walkPhase) * 7;
+  var dir = (world.player.x >= w.x) ? 1 : -1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(dir * s, s);
+  ctx.fillStyle = w.alpha ? '#4a4a55' : '#7d838e';
+  ewEllipse(ctx, 0, -18, 36, 20);
+  ctx.fillStyle = w.alpha ? '#3a3a44' : '#5b606b';
+  ewEllipse(ctx, -34, -26, 16, 9);
+  ewPoly(ctx, [[26, -34], [32, -52], [40, -32]]);
+  ewPoly(ctx, [[14, -36], [18, -52], [26, -34]]);
+  ctx.fillStyle = w.alpha ? '#4a4a55' : '#7d838e';
+  ctx.fillRect(-26 + leg, 0, 9, 16);
+  ctx.fillRect(16 - leg, 0, 9, 16);
+  ctx.fillRect(-8 - leg, 0, 9, 16);
+  ctx.fillRect(28 + leg, 0, 9, 16);
+  var eye = w.alpha ? '#ff3b30' : '#ffd76a';
+  var glow = w.alpha ? 'rgba(255,59,48,0.55)' : 'rgba(255,215,106,0.55)';
+  ctx.fillStyle = glow;
+  ewEllipse(ctx, 34, -30, 9, 9);
+  ewEllipse(ctx, 24, -30, 9, 9);
+  ctx.fillStyle = eye;
+  ewEllipse(ctx, 34, -30, 4, 4);
+  ewEllipse(ctx, 24, -30, 4, 4);
+  ctx.restore();
+}
+
+function ewRenderWisp(world, ctx, s) {
+  var bob = Math.sin(s.phase) * 8;
+  var x = s.x, y = s.y + bob;
+  var g = ctx.createRadialGradient(x, y, 2, x, y, 52);
+  g.addColorStop(0, 'rgba(191,239,255,0.95)');
+  g.addColorStop(0.35, 'rgba(111,216,255,0.5)');
+  g.addColorStop(1, 'rgba(111,216,255,0)');
+  ctx.fillStyle = g;
+  ewEllipse(ctx, x, y, 52, 52);
+  ctx.fillStyle = 'rgba(111,216,255,0.35)';
+  ewEllipse(ctx, x - Math.cos(s.phase) * 26, y - bob * 0.5 + 12, 12, 12);
+  ewEllipse(ctx, x - Math.cos(s.phase) * 44, y + 20, 8, 8);
+  ctx.fillStyle = '#ffffff';
+  ewEllipse(ctx, x, y, 11, 11);
+  ctx.fillStyle = '#bfefff';
+  ewEllipse(ctx, x, y, 6, 6);
+}
+
+function ewRenderPlayer(world, ctx) {
+  var p = world.player, x = p.x, y = p.y;
+  var leg = p.movingToClick ? Math.sin(p.walkPhase) * 6 : 0;
+  var bob = p.movingToClick ? Math.abs(Math.sin(p.walkPhase)) * -3 : 0;
+  ctx.fillStyle = '#4a3826';
+  ctx.fillRect(x - 18 + leg, y + 8, 10, 18);
+  ctx.fillRect(x + 8 - leg, y + 8, 10, 18);
+  ctx.fillStyle = '#7a4a2e';
+  ewEllipse(ctx, x, y - 8 + bob, 27, 30);
+  ctx.fillStyle = '#5d3620';
+  ewEllipse(ctx, x, y - 34 + bob, 20, 20);
+  ctx.fillStyle = '#e8b98a';
+  ewEllipse(ctx, x + (p.dirX || 0) * 4, y - 32 + bob, 11, 12);
+  ctx.fillStyle = '#5d3620';
+  ctx.beginPath();
+  ctx.arc(x, y - 38 + bob, 15, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffd76a';
+  ctx.fillRect(x - 13, y + 2 + bob, 26, 5);
+  if (p.swing > 0 && p.swingTarget) {
+    var t = p.swingTarget;
+    var sa = Math.atan2(t.y - y, t.x - x);
+    var prog = 1 - (p.swing / EW_SWING_SECONDS);
+    var aa = sa - 1.1 + prog * 2.2;
+    ctx.strokeStyle = 'rgba(255,243,208,0.9)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y - 10, 52, aa - 0.3, aa + 0.3);
+    ctx.stroke();
+    ctx.strokeStyle = '#5d4126';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 10);
+    ctx.lineTo(x + Math.cos(aa) * 52, y - 10 + Math.sin(aa) * 52);
+    ctx.stroke();
+    ctx.fillStyle = '#8d8d94';
+    ewPoly(ctx, [
+      [x + Math.cos(aa) * 52, y - 10 + Math.sin(aa) * 52],
+      [x + Math.cos(aa + 0.5) * 62, y - 10 + Math.sin(aa + 0.5) * 62],
+      [x + Math.cos(aa - 0.5) * 62, y - 10 + Math.sin(aa - 0.5) * 62]
+    ]);
+  } else if (p.axe) {
+    ctx.strokeStyle = '#5d4126';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(x + 20, y - 6);
+    ctx.lineTo(x + 34, y - 30);
+    ctx.stroke();
+    ctx.fillStyle = '#8d8d94';
+    ewEllipse(ctx, x + 36, y - 32, 8, 6);
+  }
+}
+
+function ewRenderParticles(world, ctx) {
+  var i, pt, f;
+  for (i = 0; i < world.particles.length; i++) {
+    pt = world.particles[i];
+    ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+    ctx.fillStyle = pt.color;
+    ewEllipse(ctx, pt.x, pt.y, pt.size, pt.size);
+  }
+  ctx.globalAlpha = 1;
+  ctx.font = 'bold 17px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  for (var i = 0; i < world.floats.length; i += 1) {
-    var f = world.floats[i];
-    ctx.globalAlpha = Math.max(0, Math.min(1, f.life / 0.6));
-    ctx.fillStyle = f.color;
+  for (i = 0; i < world.floats.length; i++) {
+    f = world.floats[i];
+    ctx.globalAlpha = Math.max(0, f.life / f.maxLife);
+    ctx.fillStyle = f.color || '#ffe9a8';
     ctx.fillText(f.text, f.x, f.y);
   }
   ctx.globalAlpha = 1;
 }
 
-/** Night darkness with holes of warm light punched around fires and torches. */
-function ewDrawLighting(ctx, world, camera, light) {
-  var darkness = (1 - light) * 0.86;
-  if (darkness <= 0.01 && !ewIsDusk(world)) return;
-  if (!EW_LIGHT_CANVAS) {
-    EW_LIGHT_CANVAS = document.createElement('canvas');
-    EW_LIGHT_CANVAS.width = EW_VIEW_W;
-    EW_LIGHT_CANVAS.height = EW_VIEW_H;
+function ewRenderFireflies(world, ctx) {
+  var i, f;
+  if (!ewIsNight(world)) return;
+  for (i = 0; i < world.fireflies.length; i++) {
+    f = world.fireflies[i];
+    var fx = f.x + Math.sin(world.elapsed * 0.7 + i * 1.7) * 14;
+    var fy = f.y + Math.cos(world.elapsed * 0.5 + i * 2.3) * 10;
+    ctx.fillStyle = 'rgba(216,255,122,0.9)';
+    ewEllipse(ctx, fx, fy, 3, 3);
+    ctx.fillStyle = 'rgba(216,255,122,0.25)';
+    ewEllipse(ctx, fx, fy, 8, 8);
   }
-  var lc = EW_LIGHT_CANVAS.getContext('2d');
-  lc.clearRect(0, 0, EW_VIEW_W, EW_VIEW_H);
-  lc.fillStyle = 'rgba(8, 10, 32,' + darkness.toFixed(3) + ')';
-  lc.fillRect(0, 0, EW_VIEW_W, EW_VIEW_H);
-  lc.globalCompositeOperation = 'destination-out';
-  function hole(wx, wy, radius, strength) {
-    var sx = wx - camera.x, sy = wy - camera.y;
-    var g = lc.createRadialGradient(sx, sy, 10, sx, sy, radius);
-    g.addColorStop(0, 'rgba(0,0,0,' + strength + ')');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    lc.fillStyle = g;
-    lc.beginPath();
-    lc.arc(sx, sy, radius, 0, Math.PI * 2);
-    lc.fill();
-  }
-  var rainDim = world.weather === 'rain' ? 0.85 : 1;
-  for (var i = 0; i < world.structures.length; i += 1) {
-    var s = world.structures[i];
-    if (s.kind === 'campfire') hole(s.x, s.y, EW_CAMPFIRE_LIGHT * rainDim, 0.96);
-  }
-  var p = world.player;
-  hole(p.x, p.y, EW_LANTERN_LIGHT, 0.55);
-  if (p.torch) hole(p.x, p.y, EW_TORCH_LIGHT, 0.85);
-  lc.globalCompositeOperation = 'source-over';
-  ctx.drawImage(EW_LIGHT_CANVAS, 0, 0);
-  // Warm fire glow on top of the dark, so the fire itself reads.
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (var j = 0; j < world.structures.length; j += 1) {
-    var s2 = world.structures[j];
-    if (s2.kind !== 'campfire') continue;
-    var sx = s2.x - camera.x, sy = s2.y - camera.y;
-    var flick = 0.85 + Math.sin(world.time * 9 + s2.phase) * 0.08;
-    var g2 = ctx.createRadialGradient(sx, sy, 4, sx, sy, 120 * flick);
-    g2.addColorStop(0, 'rgba(255, 154, 60, 0.28)');
-    g2.addColorStop(1, 'rgba(255, 154, 60, 0)');
-    ctx.fillStyle = g2;
-    ctx.beginPath();
-    ctx.arc(sx, sy, 120 * flick, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
 }
 
-/** Rain streaks, drifting fog, and the stars that only show at night. */
-function ewDrawWeather(ctx, world, camera, light, t) {
-  if (light < 0.4) {
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    for (var i = 0; i < 46; i += 1) {
-      var sx = ((i * 173 + 311) % EW_WORLD_W) - camera.x * 0.2;
-      var sy = ((i * 97 + 57) % EW_WORLD_H) - camera.y * 0.2;
-      var tw = 0.5 + 0.5 * Math.sin(t * 0.7 + i * 2.4);
-      if (tw < 0.3) continue;
-      ctx.globalAlpha = tw * 0.8;
-      ctx.fillRect(((sx % EW_VIEW_W) + EW_VIEW_W) % EW_VIEW_W, ((sy % EW_VIEW_H) + EW_VIEW_H) % EW_VIEW_H, 2, 2);
-    }
-    ctx.globalAlpha = 1;
-    // Moon, high over the open ground between the clock and the score.
-    ctx.fillStyle = '#f5ead0';
-    ctx.beginPath();
-    ctx.arc(EW_VIEW_W - 320, 92, 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(8, 10, 32, 0.25)';
-    ctx.beginPath();
-    ctx.arc(EW_VIEW_W - 328, 86, 6, 0, Math.PI * 2);
-    ctx.arc(EW_VIEW_W - 310, 100, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if (world.weather === 'rain') {
-    ctx.strokeStyle = 'rgba(174, 194, 224, 0.5)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (var r = 0; r < 90; r += 1) {
-      var rx = (r * 137 + t * 340) % (EW_VIEW_W + 40) - 20;
-      var ry = (r * 89 + t * 620) % (EW_VIEW_H + 40) - 20;
-      ctx.moveTo(rx, ry);
-      ctx.lineTo(rx - 5, ry + 13);
-    }
-    ctx.stroke();
-  }
-  if (world.weather === 'fog') {
-    for (var f = 0; f < 7; f += 1) {
-      var fx = ((f * 331 + t * 12) % (EW_VIEW_W + 500)) - 250;
-      var fy = (f * 173) % EW_VIEW_H;
-      var fg = ctx.createRadialGradient(fx, fy, 10, fx, fy, 260);
-      fg.addColorStop(0, 'rgba(210, 220, 210, 0.13)');
-      fg.addColorStop(1, 'rgba(210, 220, 210, 0)');
-      ctx.fillStyle = fg;
-      ctx.fillRect(fx - 260, fy - 260, 520, 520);
-    }
-  }
-  // A red vignette while the player is hurt.
-  if (world.player.hurtFlash > 0) {
-    var vg = ctx.createRadialGradient(EW_VIEW_W / 2, EW_VIEW_H / 2, EW_VIEW_H * 0.35, EW_VIEW_W / 2, EW_VIEW_H / 2, EW_VIEW_H * 0.75);
-    vg.addColorStop(0, 'rgba(255, 40, 30, 0)');
-    vg.addColorStop(1, 'rgba(255, 40, 30,' + (world.player.hurtFlash * 0.55).toFixed(3) + ')');
-    ctx.fillStyle = vg;
+function ewLightGlow(ctx, x, y, radius, color) {
+  var g = ctx.createRadialGradient(x, y, 8, x, y, radius);
+  g.addColorStop(0, color);
+  g.addColorStop(1, 'rgba(255,154,60,0)');
+  ctx.fillStyle = g;
+  ewEllipse(ctx, x, y, radius, radius);
+}
+
+function ewRender(world, ctx) {
+  var cam = ewCamera(world);
+  var i, s;
+  ctx.save();
+  ctx.translate(-cam.x, -cam.y);
+  ewRenderGround(world, ctx);
+  ewRenderPond(world, ctx);
+  for (i = 0; i < world.resources.length; i++) ewRenderNode(world, ctx, world.resources[i]);
+  for (i = 0; i < world.structures.length; i++) ewRenderStructure(world, ctx, world.structures[i]);
+  for (i = 0; i < world.boars.length; i++) ewRenderBoar(world, ctx, world.boars[i]);
+  for (i = 0; i < world.wolves.length; i++) ewRenderWolf(world, ctx, world.wolves[i]);
+  for (i = 0; i < world.wisps.length; i++) ewRenderWisp(world, ctx, world.wisps[i]);
+  ewRenderPlayer(world, ctx);
+  ewRenderParticles(world, ctx);
+  ewRenderFireflies(world, ctx);
+  ctx.restore();
+
+  var light = ewLightLevel(world);
+  var alpha = ewClamp((1 - light) / 0.8, 0, 1) * 0.80;
+  if (alpha > 0.01) {
+    ctx.fillStyle = 'rgba(11,16,38,' + alpha.toFixed(3) + ')';
     ctx.fillRect(0, 0, EW_VIEW_W, EW_VIEW_H);
   }
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (i = 0; i < world.structures.length; i++) {
+    s = world.structures[i];
+    if (s.kind === 'campfire') {
+      ewLightGlow(ctx, s.x - cam.x, s.y - cam.y, EW_CAMPFIRE_LIGHT,
+        'rgba(255,154,60,0.34)');
+    }
+  }
+  if (world.player.torch) {
+    ewLightGlow(ctx, world.player.x - cam.x, world.player.y - cam.y,
+      EW_TORCH_LIGHT, 'rgba(255,190,90,0.30)');
+  }
+  for (i = 0; i < world.wisps.length; i++) {
+    s = world.wisps[i];
+    ewLightGlow(ctx, s.x - cam.x, s.y - cam.y, 70, 'rgba(111,216,255,0.22)');
+  }
+  ctx.restore();
+
+  if (ewIsNight(world) || ewIsDusk(world)) {
+    var mx = EW_VIEW_W - 150, my = 92;
+    ctx.fillStyle = '#f5edd0';
+    ewEllipse(ctx, mx, my, 34, 34);
+    ctx.fillStyle = '#ddd2ae';
+    ewEllipse(ctx, mx - 10, my - 6, 7, 7);
+    ewEllipse(ctx, mx + 8, my + 10, 5, 5);
+    ewEllipse(ctx, mx + 12, my - 12, 4, 4);
+  }
+
+  if (world.weather === 'rain') {
+    ctx.strokeStyle = 'rgba(190,210,235,0.5)';
+    ctx.lineWidth = 2;
+    var r;
+    for (r = 0; r < 90; r++) {
+      var rx = ((r * 137 + world.elapsed * 420) % (EW_VIEW_W + 60)) - 30;
+      var ry = (r * 89 + world.elapsed * 640) % (EW_VIEW_H + 40);
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx - 9, ry + 22);
+      ctx.stroke();
+    }
+  }
+  if (world.weather === 'fog') {
+    var k;
+    for (k = 0; k < 7; k++) {
+      var fx2 = ((k * 271 + world.elapsed * 12) % (EW_VIEW_W + 320)) - 160;
+      var fy2 = 90 + ((k * 173) % 480);
+      var fg = ctx.createRadialGradient(fx2, fy2, 10, fx2, fy2, 190);
+      fg.addColorStop(0, 'rgba(220,228,235,0.16)');
+      fg.addColorStop(1, 'rgba(220,228,235,0)');
+      ctx.fillStyle = fg;
+      ewEllipse(ctx, fx2, fy2, 190, 190);
+    }
+  }
+
+  if (world.player.hurtFlash > 0) {
+    ctx.strokeStyle = 'rgba(255,40,30,' + (world.player.hurtFlash * 1.6).toFixed(3) + ')';
+    ctx.lineWidth = 26;
+    ctx.strokeRect(0, 0, EW_VIEW_W, EW_VIEW_H);
+  }
+}
+
+function ewRenderPanel(ctx, x, y, w, h) {
+  ctx.fillStyle = 'rgba(20,16,10,0.82)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#e8a33d';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function ewRenderStatsBox(world, ctx, cx, y) {
+  var w = 460, x = cx - w / 2, h = 300;
+  var days = world.victory ? EW_GOAL_DAY : Math.max(0, world.day - 1);
+  var mm = Math.floor(world.elapsed / 60);
+  var ss = Math.floor(world.elapsed % 60);
+  var time = (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+  ewRenderPanel(ctx, x, y, w, h);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 19px system-ui, sans-serif';
+  var rows = [
+    ['Score', '' + ewScore(world)],
+    ['Days survived', days + '  (goal: Day ' + EW_GOAL_DAY + ')'],
+    ['Resources gathered', '' + world.gathered],
+    ['Things crafted', '' + world.craftedCount],
+    ['Meals cooked', '' + world.mealsCooked],
+    ['Wolves faced down', '' + world.wolvesRepelled],
+    ['Wisps banished', '' + world.wispsBanished],
+    ['Missions done', ewMissionsDone(world) + ' / 3'],
+    ['Boar charges dodged', '' + world.boarsDodged],
+    ['Time in the Hollow', time]
+  ];
+  var i;
+  for (i = 0; i < rows.length; i++) {
+    var ry = y + 32 + i * 27;
+    ctx.fillStyle = '#c9b48a';
+    ctx.fillText(rows[i][0], x + 22, ry);
+    ctx.fillStyle = '#fff3d0';
+    ctx.textAlign = 'right';
+    ctx.fillText(rows[i][1], x + w - 22, ry);
+    ctx.textAlign = 'left';
+  }
+}
+
+function ewRenderTitle(world, ctx) {
+  ewRenderPanel(ctx, 290, 92, 700, 536);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e8a33d';
+  ctx.font = 'bold 54px system-ui, sans-serif';
+  ctx.fillText('EMBERWOOD', 640, 168);
+  ctx.fillStyle = '#fff3d0';
+  ctx.font = 'bold 26px system-ui, sans-serif';
+  ctx.fillText('— Survive the Hollow —', 640, 208);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = '19px system-ui, sans-serif';
+  ctx.fillText('You are Wren, a forager lost in an autumn wood.', 640, 258);
+  ctx.fillText('Gather wood, stone and food by day.', 640, 288);
+  ctx.fillText('Build a campfire before dark — and keep', 640, 318);
+  ctx.fillText('the gloomwolves out of the firelight.', 640, 348);
+  ctx.fillStyle = '#e8a33d';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.fillText('Survive to the dawn of Day 5  ·  3 missions  ·  7 crafts', 640, 398);
+  ctx.fillStyle = '#c9b48a';
+  ctx.font = '17px system-ui, sans-serif';
+  ctx.fillText('WASD / arrows — move   ·   Click — walk / gather   ·   E — gather', 640, 448);
+  ctx.fillText('Q — eat   ·   1–7 — craft   ·   C — crafting book   ·   P — pause   ·   M — sound', 640, 476);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  var blink = (Math.floor(world.elapsed * 2) % 2 === 0);
+  if (blink) ctx.fillText('Press Enter or click to begin', 640, 540);
+  ctx.textAlign = 'left';
+}
+
+function ewRenderGameOver(world, ctx) {
+  ctx.fillStyle = 'rgba(11,16,38,0.62)';
+  ctx.fillRect(0, 0, EW_VIEW_W, EW_VIEW_H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ff6a4a';
+  ctx.font = 'bold 46px system-ui, sans-serif';
+  ctx.fillText('THE HOLLOW CLAIMS YOU', 640, 92);
+  ctx.fillStyle = '#fff3d0';
+  ctx.font = '20px system-ui, sans-serif';
+  ctx.fillText(world.overReason || '', 640, 130);
+  ewRenderStatsBox(world, ctx, 640, 158);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 21px system-ui, sans-serif';
+  ctx.fillText('— Press R or click to wander again —', 640, 512);
+  ctx.textAlign = 'left';
+}
+
+function ewRenderVictory(world, ctx) {
+  ctx.fillStyle = 'rgba(20,32,18,0.66)';
+  ctx.fillRect(0, 0, EW_VIEW_W, EW_VIEW_H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd76a';
+  ctx.font = 'bold 46px system-ui, sans-serif';
+  ctx.fillText('MASTER OF THE HOLLOW', 640, 92);
+  ctx.fillStyle = '#fff3d0';
+  ctx.font = '20px system-ui, sans-serif';
+  ctx.fillText(world.overReason || 'Five dawns survived.', 640, 130);
+  ewRenderStatsBox(world, ctx, 640, 158);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 21px system-ui, sans-serif';
+  ctx.fillText('— Press R to wander again —', 640, 512);
+  ctx.textAlign = 'left';
 }

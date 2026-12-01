@@ -1,68 +1,86 @@
-// Emberwood: crafting. One clear job: the five recipes, what they cost,
-// what they need, and what they build. Gathering pays for crafting, and
-// crafting answers the night — that loop is the game.
 'use strict';
 
-/** The recipe for an id, or null. */
-function ewRecipe(id) {
-  for (var i = 0; i < EW_RECIPES.length; i += 1) {
-    if (EW_RECIPES[i].id === id) return EW_RECIPES[i];
-  }
-  return null;
+// Crafting: 7 recipes. Structures are built at a spot 46px out in the
+// direction the player faces; food and tools go straight into the pack.
+
+function ewBuildSpot(world) {
+  var p = world.player;
+  return { x: p.x + p.dirX * 46, y: p.y + p.dirY * 46 };
 }
 
-/** Can this be crafted right now? Returns '' when yes, else the reason. */
-function ewCanCraft(world, id) {
-  var recipe = ewRecipe(id);
-  if (!recipe) return 'No such recipe.';
-  if (id === 'axe' && world.player.axe) return 'You already carry a stone axe.';
-  if (id === 'torch' && world.player.torch) return 'Your torch is already lit.';
+function ewCanCraft(world, recipeId) {
+  var recipe = EW_RECIPES[recipeId];
+  if (!recipe) return false;
+  var inv = world.inv;
   var key;
   for (key in recipe.cost) {
-    if ((world.inv[key] || 0) < recipe.cost[key]) return 'Need ' + recipe.cost[key] + ' ' + key + '.';
+    if ((inv[key] || 0) < recipe.cost[key]) return false;
   }
-  if (recipe.needsFire && !ewNearestCampfire(world, world.player.x, world.player.y, 220)) {
-    return 'Needs a campfire nearby.';
+  // One axe, one torch: already owned means no second one.
+  if (recipe.kind === 'axe' && world.player.axe) return false;
+  if (recipe.kind === 'torch' && world.player.torch) return false;
+  // A meal needs a campfire within 320px.
+  if (recipe.needsFire &&
+      ewNearestCampfire(world, world.player.x, world.player.y, 320) === null) return false;
+  // Structures need a buildable spot: inside the world, out of the pond.
+  if (recipe.kind === 'campfire' || recipe.kind === 'shelter' || recipe.kind === 'spikes') {
+    var spot = ewBuildSpot(world);
+    if (spot.x < 20 || spot.x > EW_WORLD_W - 20 ||
+        spot.y < 20 || spot.y > EW_WORLD_H - 20) return false;
+    if (ewInPond(world, spot.x, spot.y, 0)) return false;
   }
-  if ((id === 'campfire' || id === 'shelter') && world.structures.length >= 12) {
-    return 'The Hollow holds no more buildings.';
-  }
-  return '';
+  return true;
 }
 
-/**
- * Craft a recipe: pay the cost, place the structure or pocket the item.
- * Returns an event flag (0 when it could not be crafted).
- */
-function ewCraft(world, id) {
-  var reason = ewCanCraft(world, id);
-  if (reason) {
-    ewSetHint(world, reason, 3);
-    return 0;
-  }
-  var recipe = ewRecipe(id);
+// Craft recipeId. Returns true on success, false when it cannot be made.
+// On success returns EW_EVENT_CRAFT via the caller-visible event flag:
+// ewCraft itself returns true/false; callers OR in EW_EVENT_CRAFT.
+function ewCraft(world, recipeId) {
+  if (!ewCanCraft(world, recipeId)) return false;
+  var recipe = EW_RECIPES[recipeId];
   var key;
   for (key in recipe.cost) world.inv[key] -= recipe.cost[key];
-  var p = world.player;
-  if (id === 'campfire' || id === 'shelter') {
-    var bx = ewClamp(p.x + p.dirX * 70, 60, EW_WORLD_W - 60);
-    var by = ewClamp(p.y + p.dirY * 70, 60, EW_WORLD_H - 60);
-    world.structures.push({ kind: id, x: bx, y: by, phase: world.rng() * 6.28 });
-    ewAddFloat(world, bx, by - 40, id === 'campfire' ? 'Campfire built!' : 'Lean-to raised!', '#ffd76a');
-    ewBurst(world, bx, by, 12, '#ffd76a', 80);
-    if (id === 'campfire') ewSetHint(world, 'The fire is lit. Its light is the only safe place tonight.', 5);
-  } else if (id === 'axe') {
-    p.axe = true;
-    ewAddFloat(world, p.x, p.y - 34, 'Stone Axe crafted — gather twice as fast!', '#ffd76a');
-  } else if (id === 'torch') {
-    p.torch = true;
-    world.inv.torch += 1;
-    ewAddFloat(world, p.x, p.y - 34, 'Torch lit — it follows you into the dark.', '#ffd76a');
-  } else if (id === 'meal') {
+  var spot;
+  if (recipe.kind === 'campfire' || recipe.kind === 'shelter') {
+    spot = ewBuildSpot(world);
+    world.structures.push({ kind: recipe.kind, x: spot.x, y: spot.y });
+  } else if (recipe.kind === 'spikes') {
+    spot = ewBuildSpot(world);
+    world.structures.push({ kind: 'spikes', x: spot.x, y: spot.y, charges: 3 });
+  } else if (recipe.kind === 'axe') {
+    world.player.axe = true;
+  } else if (recipe.kind === 'torch') {
+    world.player.torch = true;
+    world.inv.torch = 1;
+  } else if (recipe.kind === 'meal') {
     world.inv.meal += 1;
     world.mealsCooked += 1;
-    ewAddFloat(world, p.x, p.y - 34, 'Cooked Meal ready — press Q to eat.', '#a8e6a1');
+  } else if (recipe.kind === 'salve') {
+    world.inv.salve += 1;
   }
   world.craftedCount += 1;
-  return EW_EVENT_CRAFT;
+  var p = world.player;
+  ewBurst(world, p.x, p.y - 10, EW_PALETTE.fireMid, 10, 'spark');
+  ewAddFloat(world, p.x, p.y - 34, recipe.name + ' crafted', '#ffe9a8');
+  ewCheckMissions(world);
+  return true;
+}
+
+// The 7 recipes with affordable flags, for the HUD and the crafting book.
+function ewCraftableList(world) {
+  var list = [];
+  var id;
+  for (id = 1; id <= 7; id++) {
+    var recipe = EW_RECIPES[id];
+    list.push({
+      id: recipe.id,
+      kind: recipe.kind,
+      name: recipe.name,
+      cost: recipe.cost,
+      blurb: recipe.blurb,
+      needsFire: !!recipe.needsFire,
+      affordable: ewCanCraft(world, id)
+    });
+  }
+  return list;
 }

@@ -1,64 +1,84 @@
-// Emberwood: sound. One clear job: small synthesized sounds — no audio
-// files, no network — made with the Web Audio oscillator, so the Hollow
-// has a voice without a single asset.
 'use strict';
+/* Emberwood — WebAudio sounds, oscillators only, no assets.
+   ewAudio() returns {ctx, muted, ensure, beep, gather, craft, hurt,
+   eat, dawn, dusk, mission, victory, gameover}. All sounds are guarded
+   by muted and by the AudioContext existing. */
 
-var EW_AUDIO_CTX = null;
-var EW_MUTED = false;
-
-function ewMuted() { return EW_MUTED; }
-
-function ewToggleMute() {
-  EW_MUTED = !EW_MUTED;
-  return EW_MUTED;
+function ewAudio() {
+  var audio = {
+    ctx: null,
+    muted: false,
+    ensure: function () {
+      if (this.muted) return;
+      try {
+        if (!this.ctx) {
+          var AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          this.ctx = new AC();
+        }
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+      } catch (e) { /* no audio available; stay silent */ }
+    },
+    beep: function (freq, dur, type, vol, delay) {
+      if (this.muted || !this.ctx) return;
+      try {
+        var t0 = this.ctx.currentTime + (delay || 0);
+        var o = this.ctx.createOscillator();
+        var g = this.ctx.createGain();
+        o.type = type || 'sine';
+        o.frequency.setValueAtTime(freq, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g);
+        g.connect(this.ctx.destination);
+        o.start(t0);
+        o.stop(t0 + dur + 0.05);
+      } catch (e) { /* ignore */ }
+    },
+    gather: function () {
+      this.beep(520, 0.09, 'triangle', 0.14, 0);
+      this.beep(760, 0.12, 'triangle', 0.12, 0.07);
+    },
+    craft: function () {
+      this.beep(392, 0.1, 'triangle', 0.14, 0);
+      this.beep(523, 0.1, 'triangle', 0.14, 0.09);
+      this.beep(659, 0.16, 'triangle', 0.14, 0.18);
+    },
+    hurt: function () {
+      this.beep(140, 0.28, 'sawtooth', 0.16, 0);
+      this.beep(98, 0.3, 'sawtooth', 0.14, 0.05);
+    },
+    eat: function () {
+      this.beep(440, 0.08, 'sine', 0.12, 0);
+      this.beep(587, 0.12, 'sine', 0.12, 0.08);
+    },
+    dawn: function () {
+      this.beep(523, 0.14, 'triangle', 0.13, 0);
+      this.beep(659, 0.14, 'triangle', 0.13, 0.12);
+      this.beep(784, 0.22, 'triangle', 0.13, 0.24);
+    },
+    dusk: function () {
+      this.beep(392, 0.16, 'triangle', 0.13, 0);
+      this.beep(311, 0.16, 'triangle', 0.13, 0.14);
+      this.beep(233, 0.26, 'triangle', 0.13, 0.28);
+    },
+    mission: function () {
+      this.beep(880, 0.12, 'sine', 0.13, 0);
+      this.beep(1174, 0.2, 'sine', 0.13, 0.1);
+    },
+    victory: function () {
+      var notes = [523, 659, 784, 1046, 784, 1046];
+      var i;
+      for (i = 0; i < notes.length; i++) {
+        this.beep(notes[i], 0.18, 'triangle', 0.14, i * 0.13);
+      }
+    },
+    gameover: function () {
+      this.beep(330, 0.25, 'sawtooth', 0.12, 0);
+      this.beep(262, 0.25, 'sawtooth', 0.12, 0.22);
+      this.beep(196, 0.45, 'sawtooth', 0.12, 0.44);
+    }
+  };
+  return audio;
 }
-
-/** Create the audio context on the first user gesture; browsers insist. */
-function ewEnsureAudio() {
-  if (EW_AUDIO_CTX) {
-    if (EW_AUDIO_CTX.state === 'suspended') EW_AUDIO_CTX.resume();
-    return EW_AUDIO_CTX;
-  }
-  try {
-    var Ctor = window.AudioContext || window.webkitAudioContext;
-    if (!Ctor) return null;
-    EW_AUDIO_CTX = new Ctor();
-  } catch (e) {
-    EW_AUDIO_CTX = null;
-  }
-  return EW_AUDIO_CTX;
-}
-
-/** One short tone: frequency slides from `from` to `to` over `seconds`. */
-function ewTone(from, to, seconds, type, volume, delay) {
-  if (EW_MUTED) return;
-  var ctx = ewEnsureAudio();
-  if (!ctx) return;
-  try {
-    var t0 = ctx.currentTime + (delay || 0);
-    var osc = ctx.createOscillator();
-    var gain = ctx.createGain();
-    osc.type = type || 'sine';
-    osc.frequency.setValueAtTime(from, t0);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(1, to), t0 + seconds);
-    gain.gain.setValueAtTime(volume || 0.08, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + seconds);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(t0);
-    osc.stop(t0 + seconds + 0.02);
-  } catch (e) { /* sound is decoration; never break the game for it */ }
-}
-
-function ewSfxPickup() { ewTone(660, 990, 0.12, 'sine', 0.07); }
-function ewSfxChop() { ewTone(180, 90, 0.09, 'triangle', 0.12); ewTone(90, 60, 0.08, 'square', 0.05, 0.01); }
-function ewSfxCraft() { ewTone(440, 440, 0.09, 'sine', 0.08); ewTone(660, 660, 0.12, 'sine', 0.08, 0.09); }
-function ewSfxEat() { ewTone(520, 380, 0.14, 'sine', 0.07); }
-function ewSfxHurt() { ewTone(220, 70, 0.25, 'sawtooth', 0.12); }
-function ewSfxDawn() { ewTone(523, 523, 0.16, 'sine', 0.07); ewTone(659, 659, 0.16, 'sine', 0.07, 0.14); ewTone(784, 784, 0.3, 'sine', 0.07, 0.28); }
-function ewSfxDusk() { ewTone(392, 311, 0.4, 'sine', 0.08); }
-function ewSfxGrowl(distance) {
-  var vol = distance > 500 ? 0.02 : distance > 250 ? 0.045 : 0.08;
-  ewTone(90, 55, 0.5, 'sawtooth', vol);
-}
-function ewSfxSnort() { ewTone(140, 90, 0.15, 'square', 0.07); ewTone(120, 80, 0.12, 'square', 0.06, 0.12); }

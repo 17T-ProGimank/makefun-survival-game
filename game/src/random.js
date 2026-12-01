@@ -1,9 +1,9 @@
-// Emberwood: deterministic randomness. One clear job: a small seeded
-// generator so the same seed always grows the same Hollow, and the
-// screenshot scenes stage exactly the same way every run.
 'use strict';
 
-/** A mulberry32 generator: fast, tiny, and the same sequence per seed. */
+// Deterministic seeded RNG (mulberry32) and small numeric helpers.
+// Every random choice in the game flows through one of these so a seed
+// fully determines a world.
+
 function ewMulberry32(seed) {
   var a = seed >>> 0;
   return function () {
@@ -15,29 +15,26 @@ function ewMulberry32(seed) {
   };
 }
 
-/** Float in [min, max). */
 function ewRand(rng, min, max) {
   return min + rng() * (max - min);
 }
 
-/** Integer in [min, max] inclusive. */
 function ewRandInt(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
+  return Math.floor(ewRand(rng, min, max + 1));
 }
 
-/** One item from an array. */
 function ewPick(rng, list) {
   return list[Math.floor(rng() * list.length)];
 }
 
-/** Clamp a value into [min, max]. */
-function ewClamp(value, min, max) {
-  return value < min ? min : value > max ? max : value;
+function ewClamp(v, min, max) {
+  if (v < min) return min;
+  if (v > max) return max;
+  return v;
 }
 
-/** Distance between two points. */
 function ewDist(ax, ay, bx, by) {
-  var dx = ax - bx;
-  var dy = ay - by;
+  var dx = bx - ax;
+  var dy = by - ay;
   return Math.sqrt(dx * dx + dy * dy);
 }
