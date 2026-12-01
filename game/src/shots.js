@@ -1,259 +1,297 @@
 'use strict';
-/* Emberwood — screenshot staging. Deterministic, real play, no fake state.
-   EW_SHOT_SEED 1337. Uses ewCreateWorld, ewGrowWorld, ewStepWorld,
-   ewScore, ewSetHint, ewNearestCampfire, ewCraft, ewMulberry32. */
+/* Cinderhollow — shots.js (builder B)
+   Deterministic staging for screenshots (?shot=day|night|craft|end).
+   Uses only the public APIs: chCreateWorld-equivalent in-place reset,
+   chGrowWorld, chCraft, chCreateMissions, chScore and chStepWorld.
+   CH_SHOT_SEED (2026) is defined by builder A's config.js; staging
+   re-seeds the world rng from it so every shot is reproducible.
+   After staging, world.chSpawnStamp is set to the current day-phase so
+   the auto-spawner in enemies.js does not re-populate a staged shot. */
 
-var EW_SHOT_SEED = 1337;
-
-function ewStageSettle(world, steps) {
-  var i;
-  for (i = 0; i < steps; i++) {
-    ewStepWorld(world, 1 / 30);
-    if (world.player.swing > 0) {
-      world.player.swing -= 1 / 30;
-      if (world.player.swing <= 0) {
-        world.player.swing = 0;
-        ewResolveSwing(world);
-      }
-    }
-  }
-  world.floats.length = 0;
-}
-
-function ewStageStock(world, wood, stone, fiber, berry, mushroom, herb) {
-  world.inv.wood = wood;
-  world.inv.stone = stone;
-  world.inv.fiber = fiber;
-  world.inv.berry = berry;
-  world.inv.mushroom = mushroom;
-  world.inv.herb = herb;
-  world.inv.meal = 1;
-  world.inv.salve = 1;
-  world.inv.torch = 0;
-}
-
-/* Campfire + shelter + spikes. The spec's shot stock (14 wood) cannot
-   cover all three builds (5 + 8 + 4 = 17 wood), so top the stock up to
-   exactly what the three crafts cost before building. */
-function ewStageCamp(world) {
-  if (world.inv.wood < 17) world.inv.wood = 17;
-  if (world.inv.stone < 5) world.inv.stone = 5;
-  if (world.inv.fiber < 4) world.inv.fiber = 4;
-  world.player.dirX = 0.7; world.player.dirY = 0.7;
-  ewCraft(world, 1);
-  world.player.dirX = -0.7; world.player.dirY = 0.7;
-  ewCraft(world, 2);
-  world.player.dirX = 0; world.player.dirY = -1;
-  ewCraft(world, 6);
-  world.player.dirX = 0; world.player.dirY = 1;
-}
-
-function ewStageWolf(world, dx, dy, alpha) {
-  world.wolves.push({
-    x: ewClamp(world.player.x + dx, 40, EW_WORLD_W - 40),
-    y: ewClamp(world.player.y + dy, 40, EW_WORLD_H - 40),
-    alpha: !!alpha, state: 'orbit',
-    biteCooldown: 0, lungeTimer: 0, lungeX: 0, lungeY: 0,
-    orbitDir: (dx >= 0) ? 1 : -1,
-    orbitPhase: Math.atan2(dy, dx),
-    walkPhase: 0, growlTimer: 0, speed: alpha ? 88 : 74
-  });
-}
-
-function ewStageWisp(world, dx, dy) {
-  world.wisps.push({
-    x: ewClamp(world.player.x + dx, 40, EW_WORLD_W - 40),
-    y: ewClamp(world.player.y + dy, 40, EW_WORLD_H - 40),
-    phase: ewRand(world.rng, 0, Math.PI * 2),
-    speed: 55, touchCooldown: 0
-  });
-}
-
-function ewStageReset(world) {
-  world.seed = EW_SHOT_SEED;
-  world.rng = ewMulberry32(EW_SHOT_SEED);
+function chStageReset(world) {
+  world.seed = CH_SHOT_SEED;
+  world.rng = chMulberry32(CH_SHOT_SEED);
   world.day = 1;
-  world.time = 38;
+  world.time = 30;
   world.weather = 'clear';
-  world.weatherTimer = 40;
-  world.health = EW_HEALTH_MAX;
-  world.hunger = EW_HUNGER_MAX;
+  world.weatherTimer = 30;
+  world.health = CH_HEALTH_MAX;
+  world.hunger = CH_HUNGER_MAX;
+  world.thirst = CH_THIRST_MAX;
+  world.warmth = CH_WARMTH_MAX;
   world.score = 0;
-  world.gathered = 0;
-  world.craftedCount = 0;
-  world.mealsCooked = 0;
-  world.wolvesRepelled = 0;
-  world.boarsDodged = 0;
-  world.wispsBanished = 0;
-  world.chops = 0;
-  world.over = false;
-  world.overReason = '';
   world.elapsed = 0;
   world.dawnCount = 0;
   world.victory = false;
+  world.over = false;
+  world.overReason = '';
   world.started = true;
   world.paused = false;
   world.bookOpen = false;
-  world.duskWarned = false;
+  world.muted = false;
   world.hint = '';
   world.hintTimer = 0;
-  world.player.x = EW_WORLD_W / 2;
-  world.player.y = EW_WORLD_H / 2;
-  world.player.tx = world.player.x;
-  world.player.ty = world.player.y;
-  world.player.movingToClick = false;
-  world.player.dirX = 0;
-  world.player.dirY = 1;
-  world.player.swing = 0;
-  world.player.swingTarget = null;
-  world.player.swingKind = null;
-  world.player.axe = false;
-  world.player.torch = false;
-  world.player.hurtFlash = 0;
-  world.player.walkPhase = 0;
-  world.inv = { wood: 0, stone: 0, fiber: 0, berry: 0, mushroom: 0,
-    herb: 0, meal: 0, salve: 0, torch: 0 };
+  world.eventTimer = 40;
+  world.lastEvent = '';
+  world.fishRun = false;
+  world.fishRunTimer = 0;
+  world.player = {
+    x: 1400, y: 950, tx: 1400, ty: 950, movingToClick: false,
+    dirX: 1, dirY: 0, swing: 0, swingTarget: null, swingKind: '',
+    axe: false, torchLit: false, cloak: false, lantern: false,
+    hurtFlash: 0, walkPhase: 0, speed: 150
+  };
+  var keys = ['wood', 'stone', 'fiber', 'flint', 'berry', 'mushroom',
+    'herb', 'fish', 'meat', 'hide', 'coal', 'meal', 'cookedFish',
+    'salve', 'bandage', 'torch', 'lantern', 'rod', 'cloak', 'rope',
+    'waterskin', 'axe', 'snare', 'spikes', 'beacon', 'flare'];
+  world.inv = {};
+  for (var i = 0; i < keys.length; i++) { world.inv[keys[i]] = 0; }
   world.resources = [];
   world.structures = [];
   world.wolves = [];
   world.wisps = [];
   world.boars = [];
+  world.bears = [];
   world.particles = [];
   world.floats = [];
   world.fireflies = [];
   world.grassTufts = [];
   world.dirtPatches = [];
   world.flowers = [];
-  world.missions = ewCreateMissions();
-  ewGrowWorld(world);
+  world.missions = chCreateMissions();
+  world.log = [];
+  world.stats = {
+    gathered: 0, craftedCount: 0, mealsCooked: 0, fishCaught: 0,
+    wolvesRepelled: 0, boarsDodged: 0, wispsBanished: 0, bearsScared: 0,
+    chops: 0, trapsSprung: 0
+  };
+  if (typeof chGrowWorld === 'function') {
+    chGrowWorld(world);
+  } else {
+    chStageFallbackNodes(world);
+  }
 }
 
-function ewStageCampfireAt(world, dx, dy) {
-  var f = ewNearestCampfire(world, world.player.x, world.player.y, 100000);
-  if (!f) return null;
-  world.player.x = f.x + dx;
-  world.player.y = f.y + dy;
+/* Fallback if builder A's chGrowWorld is unavailable: a small deterministic
+   spread of nodes so the world is never empty. */
+function chStageFallbackNodes(world) {
+  var kinds = ['tree', 'tree', 'tree', 'rock', 'bush', 'herb', 'flint', 'pond', 'reed'];
+  var hps = { tree: 3, rock: 3, bush: 1, herb: 1, flint: 2, pond: Infinity, reed: 1 };
+  for (var i = 0; i < 40; i++) {
+    var kind = kinds[i % kinds.length];
+    world.resources.push({
+      kind: kind,
+      x: chRand(world.rng, 80, CH_WORLD_W - 80),
+      y: chRand(world.rng, 80, CH_WORLD_H - 80),
+      hp: hps[kind],
+      alive: true
+    });
+  }
+}
+
+function chStageStock(world, stock) {
+  for (var k in stock) {
+    if (Object.prototype.hasOwnProperty.call(stock, k)) {
+      world.inv[k] = stock[k];
+    }
+  }
+}
+
+/* Craft one recipe while facing (dx, dy) so the structure lands there. */
+function chStageCraftAt(world, index, dx, dy) {
+  world.player.dirX = dx;
+  world.player.dirY = dy;
+  return chCraft(world, index);
+}
+
+/* Campfire east, shelter west, lantern (optional) south of the player. */
+function chStageCamp(world, withLantern) {
+  chStageCraftAt(world, 0, 1, 0);
+  chStageCraftAt(world, 1, -1, 0);
+  if (withLantern) { chStageCraftAt(world, 13, 0, 1); }
+}
+
+function chStageWolf(world, dx, dy, alpha) {
+  var w = chMakeWolf(world, world.player.x + dx, world.player.y + dy, !!alpha);
+  world.wolves.push(w);
+  return w;
+}
+
+function chStageWisp(world, dx, dy) {
+  var s = chMakeWisp(world, world.player.x + dx, world.player.y + dy);
+  world.wisps.push(s);
+  return s;
+}
+
+function chStageBoar(world, dx, dy) {
+  var b = chMakeBoar(world, world.player.x + dx, world.player.y + dy);
+  world.boars.push(b);
+  return b;
+}
+
+function chStageBear(world, dx, dy) {
+  var b = chMakeBear(world, world.player.x + dx, world.player.y + dy);
+  world.bears.push(b);
+  return b;
+}
+
+function chStageNode(world, kind, dx, dy, hp) {
+  var node = {
+    kind: kind,
+    x: chClamp(world.player.x + dx, 40, CH_WORLD_W - 40),
+    y: chClamp(world.player.y + dy, 40, CH_WORLD_H - 40),
+    hp: hp,
+    alive: true
+  };
+  world.resources.push(node);
+  return node;
+}
+
+/* Step the world a few frames (1/30s each) so poses settle, then clear
+   any floats/particles the stepping produced. */
+function chStageSettle(world, steps) {
+  if (typeof chStepWorld === 'function') {
+    for (var i = 0; i < steps; i++) { chStepWorld(world, 1 / 30); }
+  }
+  world.floats = [];
+  world.particles = [];
+}
+
+function chStageMoveNearCampfire(world) {
+  var cf = chNearestStructure(world, 'campfire', world.player.x, world.player.y, 100000);
+  if (!cf) { return; }
+  world.player.x = cf.x - 70;
+  world.player.y = cf.y;
   world.player.tx = world.player.x;
   world.player.ty = world.player.y;
-  world.player.movingToClick = false;
-  return f;
+  world.player.dirX = 1;
+  world.player.dirY = 0;
 }
 
-function ewStageMoveNode(world, kind, dx, dy, hp) {
-  var i, n, best = null, bd = 1e9, d;
-  for (i = 0; i < world.resources.length; i++) {
-    n = world.resources[i];
-    if (n.kind !== kind || !n.alive) continue;
-    d = ewDist(n.x, n.y, world.player.x, world.player.y);
-    if (d < bd) { bd = d; best = n; }
-  }
-  if (!best) return null;
-  best.x = ewClamp(world.player.x + dx, 40, EW_WORLD_W - 40);
-  best.y = ewClamp(world.player.y + dy, 40, EW_WORLD_H - 40);
-  if (typeof hp === 'number') best.hp = hp;
-  return best;
-}
+function chStageShot(name, world) {
+  chStageReset(world);
+  var p = world.player;
+  var result = 'play';
+  /* The staged hint is applied AFTER the settle steps: stepping can
+     complete a mission or log an event, which would overwrite it. */
+  var hintText = '';
 
-function ewStageFirstNode(world, kind, dx, dy, hp) {
-  var i, n;
-  for (i = 0; i < world.resources.length; i++) {
-    n = world.resources[i];
-    if (n.kind === kind && n.alive) {
-      n.x = ewClamp(world.player.x + dx, 40, EW_WORLD_W - 40);
-      n.y = ewClamp(world.player.y + dy, 40, EW_WORLD_H - 40);
-      if (typeof hp === 'number') n.hp = hp;
-      return n;
-    }
-  }
-  return null;
-}
-
-function ewStageShot(name, world) {
-  ewStageReset(world);
   if (name === 'night') {
-    world.day = 2;
-    world.dawnCount = 1;
+    world.day = 5;
     world.time = 122;
     world.weather = 'clear';
-    ewStageStock(world, 14, 9, 6, 8, 5, 3);
-    world.player.axe = true;
-    world.player.torch = true;
+    chStageStock(world, {
+      wood: 18, stone: 8, fiber: 6, flint: 3, coal: 3, hide: 4,
+      berry: 5, mushroom: 3, herb: 2
+    });
+    /* Torch, rod and cloak already owned. */
+    p.torchLit = true;
     world.inv.torch = 1;
-    ewStageCamp(world);
-    ewStageCampfireAt(world, 90, 70);
-    ewStageWolf(world, 300, -180, false);
-    ewStageWolf(world, -320, 120, false);
-    ewStageWolf(world, 240, 260, false);
-    ewStageWolf(world, -260, -280, true);
-    ewStageWisp(world, 420, 80);
-    ewStageWisp(world, -380, -200);
-    ewStageSettle(world, 45);
-    ewSetHint(world, 'Night — the pack circles your fire. Stay in the light.', 999);
-    world.score = ewScore(world);
-    return 'play';
-  }
-  if (name === 'craft') {
+    world.inv.rod = 1;
+    p.cloak = true;
+    world.inv.cloak = 1;
+    chStageCamp(world, true);
+    chStageMoveNearCampfire(world);
+    /* Staged inside the campfire/torch light (radii 230/175) so the pack
+       reads against the night instead of vanishing into it. */
+    chStageWolf(world, 200, -110, false);
+    chStageWolf(world, -190, 120, false);
+    chStageWolf(world, 150, 200, false);
+    chStageWolf(world, -230, -150, true);
+    chStageWisp(world, 150, -150);
+    chStageWisp(world, -140, 170);
+    hintText = 'Night 5 — the Ash Alpha hunts. Stay in the light.';
+  } else if (name === 'craft') {
+    world.day = 4;
     world.time = 55;
     world.weather = 'clear';
-    ewStageStock(world, 14, 7, 5, 6, 4, 3);
-    world.player.axe = true;
-    ewStageCamp(world);
-    ewStageCampfireAt(world, 80, 60);
+    chStageStock(world, { wood: 16, stone: 9, fiber: 8, flint: 5, coal: 3, hide: 4 });
+    chStageCamp(world, false);
+    chStageMoveNearCampfire(world);
     world.bookOpen = true;
-    ewStageSettle(world, 30);
-    if (world.boars.length > 0) {
-      world.boars[0].x = ewClamp(world.player.x + 260, 40, EW_WORLD_W - 40);
-      world.boars[0].y = ewClamp(world.player.y - 120, 40, EW_WORLD_H - 40);
-      world.boars[0].state = 'telegraph';
-      world.boars[0].timer = 0.4;
-    }
-    ewSetHint(world, 'The crafting book — every recipe, every cost.', 999);
-    world.score = ewScore(world);
-    return 'play';
-  }
-  if (name === 'end') {
-    world.day = 4;
-    world.dawnCount = 3;
+    var bear = chStageBear(world, 320, -140);
+    bear.state = 'rear';
+    bear.timer = 0.8;
+    var bd = chDist(bear.x, bear.y, p.x, p.y) || 1;
+    bear.dirX = (p.x - bear.x) / bd;
+    bear.dirY = (p.y - bear.y) / bd;
+    hintText = 'The crafting book — seventeen recipes to outlast the Hollow.';
+  } else if (name === 'end') {
+    world.day = 7;
     world.time = 118;
     world.weather = 'fog';
-    world.gathered = 87;
-    world.craftedCount = 9;
-    world.mealsCooked = 4;
-    world.wolvesRepelled = 3;
-    world.boarsDodged = 2;
-    world.wispsBanished = 2;
-    world.elapsed = 742;
-    ewStageStock(world, 14, 4, 5, 1, 0, 2);
-    ewStageCamp(world);
-    ewStageCampfireAt(world, 80, 60);
-    world.missions[0].done = true;
-    world.missions[1].done = true;
-    world.health = 0;
-    world.hunger = 0;
-    world.over = true;
-    world.overReason = 'The Hollow claims another wanderer.';
-    world.score = ewScore(world);
-    return 'over';
+    chStageStock(world, { wood: 30, stone: 14, fiber: 13, flint: 3, coal: 2, rope: 2 });
+    chStageCamp(world, false);
+    chStageCraftAt(world, 15, 0, -1);
+    chCraft(world, 16);
+    chStageMoveNearCampfire(world);
+    world.stats.gathered = 120;
+    world.stats.craftedCount = 16;
+    world.stats.mealsCooked = 9;
+    world.stats.fishCaught = 6;
+    world.stats.wolvesRepelled = 5;
+    world.stats.boarsDodged = 3;
+    world.stats.wispsBanished = 4;
+    world.stats.bearsScared = 1;
+    for (var mi = 0; mi < world.missions.length; mi++) {
+      world.missions[mi].done = true;
+    }
+    world.elapsed = 1180;
+    world.dawnCount = 6;
+    /* Victory only — setting over as well would show the game-over
+       screen instead of the victory screen (hud.js checks victory first,
+       but a victory shot should not be marked over at all). */
+    world.victory = true;
+    world.over = false;
+    world.overReason = 'The beacon burns — rescue is coming.';
+    hintText = 'Day 7 — the beacon is lit. You survived Cinderhollow.';
+    result = 'over';
+  } else {
+    /* 'day' — and any unknown name falls back to the same staging. */
+    world.day = 3;
+    world.time = 38;
+    world.weather = 'clear';
+    chStageStock(world, {
+      wood: 14, stone: 8, fiber: 5, berry: 7, mushroom: 4, herb: 3,
+      flint: 4, coal: 2
+    });
+    /* Axe already owned (set directly: stock leaves too little wood to
+       craft axe + campfire + shelter in one staging pass). */
+    p.axe = true;
+    world.inv.axe = 1;
+    chStageCamp(world, false);
+    chStageMoveNearCampfire(world);
+    chStageNode(world, 'tree', 130, -40, 3);
+    chStageNode(world, 'bush', 190, 60, 1);
+    chStageNode(world, 'rock', -150, 30, 3);
+    chStageNode(world, 'herb', 80, -110, 1);
+    chStageNode(world, 'pond', -120, 130, Infinity);
+    var boar = chStageBoar(world, 240, -70);
+    boar.state = 'telegraph';
+    boar.timer = 0.6;
+    var od = chDist(boar.x, boar.y, p.x, p.y) || 1;
+    boar.dirX = (p.x - boar.x) / od;
+    boar.dirY = (p.y - boar.y) / od;
+    boar.chargeX = p.x;
+    boar.chargeY = p.y;
+    hintText = 'Day 3 — your camp stands. Gather, craft, and ready the beacon.';
   }
-  /* 'day' and any other name */
-  world.time = 38;
-  world.weather = 'clear';
-  ewStageStock(world, 14, 8, 5, 7, 4, 3);
-  world.player.axe = true;
-  ewStageCamp(world);
-  ewStageCampfireAt(world, 70, 90);
-  ewStageMoveNode(world, 'bush', -130, -60);
-  ewStageFirstNode(world, 'tree', -290, 130, 1);
-  ewStageFirstNode(world, 'rock', 260, 150);
-  ewStageFirstNode(world, 'herb', 150, -140);
-  ewStageSettle(world, 40);
-  if (world.boars.length > 0) {
-    world.boars[0].x = ewClamp(world.player.x + 300, 40, EW_WORLD_W - 40);
-    world.boars[0].y = ewClamp(world.player.y - 90, 40, EW_WORLD_H - 40);
-    world.boars[0].state = 'telegraph';
-    world.boars[0].timer = 0.44;
+
+  /* Suppress the auto-spawner for this staged phase. */
+  world.chSpawnStamp = world.day + (world.time >= CH_NIGHT_START ? 'N' : 'D');
+
+  if (result === 'over') {
+    world.floats = [];
+    world.particles = [];
+  } else {
+    chStageSettle(world, 15);
   }
-  ewSetHint(world, 'Day 1 — your campfire is lit. Gather, craft, survive the night.', 999);
-  world.score = ewScore(world);
-  return 'play';
+  /* Re-apply the staged hint last: settle steps may have completed a
+     mission or logged an event, either of which overwrites the hint. */
+  if (hintText && typeof chSetHint === 'function') {
+    chSetHint(world, hintText, 999);
+  }
+  if (typeof chScore === 'function') { world.score = chScore(world); }
+  return result;
 }

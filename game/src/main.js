@@ -1,259 +1,205 @@
 'use strict';
-/* Emberwood — input + fixed-timestep loop. Classic script, loaded last.
-   ?shot= stages a screenshot shot once at load (started, no title).
-   Otherwise the title screen waits for Enter / click. */
+/* Cinderhollow — main.js (builder A)
+   Input handling + game loop. Calls chPlayerStep then chStepWorld,
+   then chRender, every animation frame (dt clamped to 0.05).
+   ?shot=day|night|craft|end stages a screenshot scene via builder B's
+   chStageShot, once, before the loop starts. */
 
-var EW_DT = 1 / 30;
-var EW_MAX_STEPS = 5;
+var chWorld = null;
+var chInput = { up: false, down: false, left: false, right: false };
+var chLastTime = 0;
+var chShotDone = false;
 
-var ewCanvas = document.getElementById('game');
-var ewCtx = ewCanvas.getContext('2d');
-var ewStatus = document.getElementById('status');
-var ewAudioObj = ewAudio();
-
-var ewShotName = null;
-try {
-  ewShotName = new URLSearchParams(location.search).get('shot');
-} catch (e) { ewShotName = null; }
-
-var ewSeed = (Date.now() % 100000) + 1;
-var world = ewCreateWorld(ewSeed);
-world.muted = false;
-
-var ewKeys = {};
-var ewLastStatus = '';
-var ewShotResult = null;
-
-if (ewShotName) {
-  ewShotResult = ewStageShot(ewShotName, world);
-  world.started = true;
-  world.muted = false;
+function chNewWorld() {
+  var params = new URLSearchParams(window.location.search);
+  var shot = params.get('shot');
+  var seed = shot ? CH_SHOT_SEED : ((Math.random() * 1000000000) | 0);
+  var world = chCreateWorld(seed);
+  if (typeof chInitMissions === 'function') { chInitMissions(world); }
+  return world;
 }
 
-function ewNewSeed() {
-  return (Date.now() % 100000) + 1 + Math.floor(Math.random() * 1000);
+function chStartGame() {
+  if (!chWorld || chWorld.started) { return; }
+  chInitAudio();
+  chWorld.started = true;
+  chSetHint(chWorld, 'Gather wood, stone and berries before nightfall. Press C to craft.', 6);
 }
 
-function ewRestart() {
-  world = ewCreateWorld(ewNewSeed());
-  world.muted = ewAudioObj.muted;
-  if (ewShotName) {
-    ewShotResult = ewStageShot(ewShotName, world);
-    world.started = true;
-  } else {
-    world.started = false;
+function chRestart() {
+  chWorld = chNewWorld();
+  chInput = { up: false, down: false, left: false, right: false };
+  chStartGame();
+}
+
+function chNearestNodeNear(world, x, y, maxD) {
+  var best = null;
+  var bestD = maxD;
+  for (var i = 0; i < world.resources.length; i++) {
+    var r = world.resources[i];
+    if (!r.alive) { continue; }
+    var d = chDist(x, y, r.x, r.y);
+    if (d <= bestD) { best = r; bestD = d; }
   }
-  ewKeys = {};
-  ewLastStatus = '';
+  return best;
 }
 
-function ewPlayEventSounds(events) {
-  if (!events) return;
-  if (events & EW_EVENT_GATHER) ewAudioObj.gather();
-  if (events & EW_EVENT_CRAFT) ewAudioObj.craft();
-  if (events & EW_EVENT_HURT) ewAudioObj.hurt();
-  if (events & EW_EVENT_EAT) ewAudioObj.eat();
-  if (events & EW_EVENT_DAWN) ewAudioObj.dawn();
-  if (events & EW_EVENT_DUSK) ewAudioObj.dusk();
-  if (events & EW_EVENT_MISSION) ewAudioObj.mission();
-  if (events & EW_EVENT_VICTORY) ewAudioObj.victory();
-  if (events & EW_EVENT_OVER) ewAudioObj.gameover();
-}
-
-function ewMoveInput() {
-  var ix = 0, iy = 0;
-  if (ewKeys['arrowleft'] || ewKeys['a']) ix -= 1;
-  if (ewKeys['arrowright'] || ewKeys['d']) ix += 1;
-  if (ewKeys['arrowup'] || ewKeys['w']) iy -= 1;
-  if (ewKeys['arrowdown'] || ewKeys['s']) iy += 1;
-  return { x: ix, y: iy };
-}
-
-function ewStepOnce(dt) {
-  if (!world.started || world.paused || world.over || world.bookOpen) return;
-  var mv = ewMoveInput();
-  ewMovePlayer(world, dt, mv.x, mv.y);
-  var events = 0;
-  if (world.player.swing > 0) {
-    world.player.swing -= dt;
-    if (world.player.swing <= 0) {
-      world.player.swing = 0;
-      events |= ewResolveSwing(world);
-    }
-  }
-  events |= ewStepWorld(world, dt);
-  ewPlayEventSounds(events);
-}
-
-function ewUpdateStatus() {
-  if (!ewStatus) return;
-  var text = (world.hint || '') + ' · Score ' + ewScore(world) +
-    ' · Day ' + world.day + ' · ' + ewClockText(world);
-  if (text !== ewLastStatus) {
-    ewLastStatus = text;
-    ewStatus.textContent = text;
-  }
-}
-
-function ewFrame() {
-  ewCtx.clearRect(0, 0, EW_VIEW_W, EW_VIEW_H);
-  if (!world.started) {
-    ewRender(world, ewCtx);
-    ewRenderTitle(world, ewCtx);
-  } else if (world.over) {
-    ewRender(world, ewCtx);
-    if (world.victory) ewRenderVictory(world, ewCtx);
-    else ewRenderGameOver(world, ewCtx);
-  } else {
-    ewRender(world, ewCtx);
-    ewDrawHUD(world, ewCtx);
-  }
-  ewUpdateStatus();
-}
-
-var ewLastTime = 0;
-var ewAccumulator = 0;
-function ewLoop(t) {
-  requestAnimationFrame(ewLoop);
-  if (!ewLastTime) ewLastTime = t;
-  var frameDt = (t - ewLastTime) / 1000;
-  ewLastTime = t;
-  if (frameDt > 0.25) frameDt = 0.25;
-  ewAccumulator += frameDt;
-  var steps = 0;
-  while (ewAccumulator >= EW_DT && steps < EW_MAX_STEPS) {
-    ewStepOnce(EW_DT);
-    ewAccumulator -= EW_DT;
-    steps++;
-  }
-  if (steps >= EW_MAX_STEPS) ewAccumulator = 0;
-  ewFrame();
-}
-
-function ewStartGame() {
-  if (world.started) return;
-  ewAudioObj.ensure();
-  world.started = true;
-}
-
-function ewToggleMute() {
-  ewAudioObj.muted = !ewAudioObj.muted;
-  world.muted = ewAudioObj.muted;
-  if (!ewAudioObj.muted) ewAudioObj.ensure();
-}
-
-function ewCanvasPoint(e) {
-  var rect = ewCanvas.getBoundingClientRect();
-  var sx = ewCanvas.width / rect.width;
-  var sy = ewCanvas.height / rect.height;
-  return {
-    x: (e.clientX - rect.left) * sx,
-    y: (e.clientY - rect.top) * sy
-  };
-}
-
-function ewInRect(px, py, r) {
-  return r && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
-}
-
-function ewHandleClick(e) {
-  ewAudioObj.ensure();
-  var pt = ewCanvasPoint(e);
-  if (!world.started) { ewStartGame(); return; }
-  if (world.over) { ewRestart(); return; }
-  if (world.bookOpen) { world.bookOpen = false; return; }
-  if (world.paused) return;
-  var i, z;
-  for (i = 0; i < EW_HUD_ZONES.craft.length; i++) {
-    z = EW_HUD_ZONES.craft[i];
-    if (ewInRect(pt.x, pt.y, z)) {
-      var ev = 0;
-      if (ewCraft(world, z.id)) ev |= EW_EVENT_CRAFT;
-      ewPlayEventSounds(ev);
-      return;
-    }
-  }
-  if (ewInRect(pt.x, pt.y, EW_HUD_ZONES.eat)) {
-    var ev2 = ewEatBest(world);
-    ewPlayEventSounds(ev2);
+function chTryGather() {
+  if (!chWorld || !chWorld.started || chWorld.paused || chWorld.over || chWorld.victory) { return; }
+  var p = chWorld.player;
+  var node = chNearestNodeNear(chWorld, p.x, p.y, CH_GATHER_RANGE);
+  if (!node) {
+    chSetHint(chWorld, 'Nothing to gather nearby.', 2);
     return;
   }
-  if (ewInRect(pt.x, pt.y, EW_HUD_ZONES.book)) {
-    world.bookOpen = true;
-    return;
-  }
-  var cam = ewCamera(world);
-  var wx = pt.x + cam.x, wy = pt.y + cam.y;
-  var node = ewNearestResource(world, wx, wy, EW_GATHER_RANGE);
-  if (node) {
-    var dx = node.x - world.player.x, dy = node.y - world.player.y;
-    var d = Math.sqrt(dx * dx + dy * dy);
-    if (d <= EW_GATHER_RANGE && world.player.swing <= 0) {
-      world.player.swing = EW_SWING_SECONDS;
-      world.player.swingTarget = node;
-      world.player.swingKind = node.kind;
-      world.player.dirX = dx / (d || 1);
-      world.player.dirY = dy / (d || 1);
-      return;
-    }
-  }
-  world.player.tx = wx;
-  world.player.ty = wy;
-  world.player.movingToClick = true;
+  p.swingTarget = node;
+  chResolveSwing(chWorld);
 }
 
-document.addEventListener('keydown', function (e) {
-  var k = (e.key || '').toLowerCase();
-  if (k === 'arrowup' || k === 'arrowdown' || k === 'arrowleft' ||
-      k === 'arrowright' || k === ' ') {
+function chOnKeyDown(e) {
+  if (!chWorld) { return; }
+  var k = e.key;
+  if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
     e.preventDefault();
   }
-  if (e.repeat) {
-    ewKeys[k] = true;
-    return;
-  }
-  ewKeys[k] = true;
-  ewAudioObj.ensure();
-  if (k === 'enter') {
-    if (!world.started) ewStartGame();
-    else if (world.over) ewRestart();
-    return;
-  }
-  if (k === 'r') {
-    if (world.over || world.victory) ewRestart();
-    return;
-  }
-  if (!world.started) return;
-  if (k === 'm') { ewToggleMute(); return; }
-  if (world.over) return;
-  if (k === 'p' || k === 'escape') {
-    if (!world.bookOpen) world.paused = !world.paused;
-    else world.bookOpen = false;
-    return;
-  }
-  if (k === 'c') {
-    if (!world.paused) world.bookOpen = !world.bookOpen;
-    return;
-  }
-  if (world.paused || world.bookOpen) return;
-  if (k === 'e') { ewStartSwing(world); return; }
-  if (k === 'q') {
-    var ev = ewEatBest(world);
-    ewPlayEventSounds(ev);
-    return;
-  }
-  if (k >= '1' && k <= '7') {
-    var id = parseInt(k, 10);
-    if (ewCraft(world, id)) ewPlayEventSounds(EW_EVENT_CRAFT);
-    return;
-  }
-});
+  chInitAudio();
 
-document.addEventListener('keyup', function (e) {
-  var k = (e.key || '').toLowerCase();
-  ewKeys[k] = false;
-});
+  if (k === 'Enter') {
+    if (!chWorld.started) { chStartGame(); }
+    return;
+  }
+  if (k === 'r' || k === 'R') {
+    if (chWorld.over || chWorld.victory) { chRestart(); }
+    return;
+  }
+  if (!chWorld.started) {
+    if (k === ' ' || k === 'Spacebar') { chStartGame(); }
+    return;
+  }
+  if (k === 'm' || k === 'M') {
+    chWorld.muted = !chWorld.muted;
+    chAudioMuted = chWorld.muted;
+    chSetHint(chWorld, chWorld.muted ? 'Sound muted.' : 'Sound on.', 2);
+    return;
+  }
+  if (k === 'p' || k === 'P' || k === 'Escape') {
+    if (!chWorld.over && !chWorld.victory) {
+      chWorld.paused = !chWorld.paused;
+      chWorld.bookOpen = false;
+    }
+    return;
+  }
+  if (chWorld.paused) { return; }
+  if (k === 'c' || k === 'C') {
+    chWorld.bookOpen = !chWorld.bookOpen;
+    return;
+  }
+  if (chWorld.bookOpen && k >= '0' && k <= '9') {
+    chCraftKey(parseInt(k, 10));
+    return;
+  }
+  if (k >= '0' && k <= '9') {
+    chCraftKey(parseInt(k, 10));
+    return;
+  }
 
-ewCanvas.addEventListener('click', ewHandleClick);
+  switch (k) {
+    case 'w': case 'W': case 'ArrowUp': chInput.up = true; break;
+    case 's': case 'S': case 'ArrowDown': chInput.down = true; break;
+    case 'a': case 'A': case 'ArrowLeft': chInput.left = true; break;
+    case 'd': case 'D': case 'ArrowRight': chInput.right = true; break;
+    case 'e': case 'E': chTryGather(); break;
+    case 'q': case 'Q': chEatBest(chWorld); break;
+    case 'f': case 'F': chDrink(chWorld); break;
+    default: break;
+  }
+}
 
-requestAnimationFrame(ewLoop);
+function chCraftKey(digit) {
+  /* Keys 1-9,0 map to recipe indexes 0-9 (0 = 10th recipe). */
+  var idx = digit === 0 ? 9 : digit - 1;
+  if (typeof chCraft === 'function') {
+    chCraft(chWorld, idx);
+  } else {
+    console.error('main: chCraft is missing (crafting.js not loaded)');
+  }
+}
+
+function chOnKeyUp(e) {
+  var k = e.key;
+  switch (k) {
+    case 'w': case 'W': case 'ArrowUp': chInput.up = false; break;
+    case 's': case 'S': case 'ArrowDown': chInput.down = false; break;
+    case 'a': case 'A': case 'ArrowLeft': chInput.left = false; break;
+    case 'd': case 'D': case 'ArrowRight': chInput.right = false; break;
+    default: break;
+  }
+}
+
+function chOnCanvasClick(e) {
+  if (!chWorld) { return; }
+  chInitAudio();
+  if (!chWorld.started) {
+    chStartGame();
+    return;
+  }
+  if (chWorld.bookOpen) {
+    chWorld.bookOpen = false;
+    return;
+  }
+  if (chWorld.paused || chWorld.over || chWorld.victory) { return; }
+  var canvas = document.getElementById('game');
+  if (!canvas) { return; }
+  var rect = canvas.getBoundingClientRect();
+  var sx = (e.clientX - rect.left) * (CH_CANVAS_W / rect.width);
+  var sy = (e.clientY - rect.top) * (CH_CANVAS_H / rect.height);
+  var wx = sx + (chWorld.camX || 0);
+  var wy = sy + (chWorld.camY || 0);
+  var p = chWorld.player;
+  var node = chNearestNodeNear(chWorld, wx, wy, 48);
+  if (node && chDist(p.x, p.y, node.x, node.y) <= CH_GATHER_RANGE) {
+    p.swingTarget = node;
+    chResolveSwing(chWorld);
+    return;
+  }
+  p.tx = chClamp(wx, 24, CH_WORLD_W - 24);
+  p.ty = chClamp(wy, 24, CH_WORLD_H - 24);
+  p.movingToClick = true;
+}
+
+function chLoop(t) {
+  if (!chLastTime) { chLastTime = t; }
+  var dt = Math.min((t - chLastTime) / 1000, 0.05);
+  chLastTime = t;
+  if (chWorld && chWorld.started && !chWorld.paused && !chWorld.over && !chWorld.victory) {
+    chPlayerStep(chWorld, dt, chInput);
+    chStepWorld(chWorld, dt);
+  }
+  if (chWorld) { chRender(chWorld); }
+  window.requestAnimationFrame(chLoop);
+}
+
+function chMain() {
+  chWorld = chNewWorld();
+  var params = new URLSearchParams(window.location.search);
+  var shot = params.get('shot');
+  if (shot && !chShotDone) {
+    chShotDone = true;
+    if (typeof chStageShot === 'function') {
+      chStageShot(shot, chWorld);
+    } else {
+      console.error('main: chStageShot is missing (shots.js not loaded) for shot=' + shot);
+    }
+  }
+  document.addEventListener('keydown', chOnKeyDown);
+  document.addEventListener('keyup', chOnKeyUp);
+  var canvas = document.getElementById('game');
+  if (canvas) { canvas.addEventListener('click', chOnCanvasClick); }
+  window.requestAnimationFrame(chLoop);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', chMain);
+} else {
+  chMain();
+}

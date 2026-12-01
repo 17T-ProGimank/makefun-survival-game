@@ -1,294 +1,497 @@
 'use strict';
-/* Emberwood — creatures: thornboars, gloomwolves, night wisps.
-   Classic script, loaded after world.js / player.js (uses ewRand,
-   ewRandInt, ewClamp, ewDist, ewNearestCampfire, ewTakeDamage,
-   EW_ constants). No drawing here. */
+/* Cinderhollow — enemies.js (builder B)
+   Creature factories + steppers. All randomness flows through world.rng,
+   so a seeded world is fully deterministic.
+   CONTRACT DEVIATION (forced by builder A's world.js): wolf-vs-trap
+   collisions are ALREADY implemented in chStepWorld (spikes 25 damage,
+   snare 20 damage, trapsSprung++, wolf flees or is repelled). This file
+   deliberately does NOT re-apply trap damage to wolves — doing so would
+   double-charge traps and double-damage wolves every frame. chStepWolves
+   only moves wolves that world.js set to 'flee' and removes them once
+   they are far away (counted as repelled). Boar and bear traps ARE handled
+   here, because world.js only checks traps against wolves.
+   A second gap this file closes: builder A's chStepWorld never calls
+   chSpawnNightCreatures, so nothing would ever spawn at nightfall.
+   chMaybeSpawnNightCreatures (called from chStepWolves) fires it once per
+   day-phase (daylight vs night) using a stamp on the world. Shots set the
+   stamp themselves after staging so a staged shot is not re-populated. */
 
-function ewInPond(world, x, y) {
-  var p = world.pond;
-  if (!p) return false;
-  var dx = (x - p.x) / (p.rx || 200);
-  var dy = (y - p.y) / (p.ry || 120);
-  return (dx * dx + dy * dy) < 1;
+function chMakeWolf(world, x, y, alpha) {
+  return {
+    x: x, y: y,
+    alpha: !!alpha,
+    state: 'orbit',
+    biteCooldown: 0,
+    lungeTimer: 0,
+    lungeX: x, lungeY: y,
+    orbitDir: (world.rng() < 0.5 ? -1 : 1),
+    orbitPhase: chRand(world.rng, 0, Math.PI * 2),
+    walkPhase: 0,
+    growlTimer: 0,
+    trapCooldown: 0,
+    speed: alpha ? 95 : 75,
+    hp: alpha ? 40 : 25
+  };
 }
 
-function ewPushOutOfPond(world, x, y) {
-  var p = world.pond;
-  if (!p || !ewInPond(world, x, y)) return { x: x, y: y };
-  var dx = x - p.x, dy = y - p.y;
-  var d = Math.sqrt(dx * dx + dy * dy) || 1;
-  var rx = p.rx || 200, ry = p.ry || 120;
-  var s = 1.05 / Math.sqrt((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry));
-  return { x: p.x + dx * s, y: p.y + dy * s };
+function chMakeWisp(world, x, y) {
+  return {
+    x: x, y: y,
+    phase: chRand(world.rng, 0, Math.PI * 2),
+    speed: 30,
+    touchCooldown: 0
+  };
 }
 
-function ewSpawnPointAt(world, distMin, distMax) {
-  var x = world.player.x, y = world.player.y, i, a, d, px, py;
-  for (i = 0; i < 10; i++) {
-    a = ewRand(world.rng, 0, Math.PI * 2);
-    d = ewRand(world.rng, distMin, distMax);
-    px = ewClamp(world.player.x + Math.cos(a) * d, 60, EW_WORLD_W - 60);
-    py = ewClamp(world.player.y + Math.sin(a) * d, 60, EW_WORLD_H - 60);
-    if (!ewInPond(world, px, py)) return { x: px, y: py };
-  }
-  return { x: x, y: y };
+function chMakeBoar(world, x, y) {
+  return {
+    x: x, y: y,
+    state: 'graze',
+    timer: chRand(world.rng, 2, 5),
+    dirX: 1, dirY: 0,
+    chargeX: 0, chargeY: 0,
+    trapCooldown: 0,
+    speed: 60,
+    hp: 30
+  };
 }
 
-/* ---- Thornboars ---- */
-
-function ewSpawnBoar(world, x, y) {
-  var p;
-  if (typeof x !== 'number' || typeof y !== 'number') {
-    p = ewSpawnPointAt(world, 320, 700);
-    x = p.x; y = p.y;
-  }
-  var q = ewPushOutOfPond(world, x, y);
-  world.boars.push({
-    x: ewClamp(q.x, 40, EW_WORLD_W - 40),
-    y: ewClamp(q.y, 40, EW_WORLD_H - 40),
-    state: 'roam', timer: ewRand(world.rng, 0, 2),
-    dirX: 1, dirY: 0, walkPhase: ewRand(world.rng, 0, 6),
-    cooldown: 0, hitDone: false
-  });
+function chMakeBear(world, x, y) {
+  return {
+    x: x, y: y,
+    state: 'wander',
+    timer: chRand(world.rng, 3, 5),
+    dirX: 1, dirY: 0,
+    trapCooldown: 0,
+    speed: 35,
+    hp: 60
+  };
 }
 
-function ewUpdateBoars(world, dt) {
-  var i, b, dx, dy, d, nx, ny;
-  for (i = 0; i < world.boars.length; i++) {
-    b = world.boars[i];
-    if (b.cooldown > 0) b.cooldown -= dt;
-    if (b.state === 'roam') {
-      b.timer -= dt;
-      if (b.timer <= 0) {
-        var a = ewRand(world.rng, 0, Math.PI * 2);
-        b.dirX = Math.cos(a); b.dirY = Math.sin(a);
-        b.timer = ewRand(world.rng, 1.5, 3.5);
-      }
-      nx = b.x + b.dirX * 42 * dt;
-      ny = b.y + b.dirY * 42 * dt;
-      if (ewInPond(world, nx, ny)) {
-        b.dirX = -b.dirX; b.dirY = -b.dirY;
-        nx = b.x + b.dirX * 42 * dt; ny = b.y + b.dirY * 42 * dt;
-      }
-      b.x = ewClamp(nx, 40, EW_WORLD_W - 40);
-      b.y = ewClamp(ny, 40, EW_WORLD_H - 40);
-      b.walkPhase += dt * 5;
-      dx = world.player.x - b.x; dy = world.player.y - b.y;
-      d = Math.sqrt(dx * dx + dy * dy);
-      if (d < 190 && b.cooldown <= 0 && !world.over) {
-        b.state = 'telegraph';
-        b.timer = 0.5;
-        b.dirX = dx / (d || 1); b.dirY = dy / (d || 1);
-      }
-    } else if (b.state === 'telegraph') {
-      b.timer -= dt;
-      b.walkPhase += dt * 22;
-      dx = world.player.x - b.x; dy = world.player.y - b.y;
-      d = Math.sqrt(dx * dx + dy * dy) || 1;
-      b.dirX = dx / d; b.dirY = dy / d;
-      if (b.timer <= 0) {
-        b.state = 'charge';
-        b.timer = 0.9;
-        b.hitDone = false;
-      }
-    } else if (b.state === 'charge') {
-      b.timer -= dt;
-      b.walkPhase += dt * 18;
-      nx = b.x + b.dirX * 330 * dt;
-      ny = b.y + b.dirY * 330 * dt;
-      if (!ewInPond(world, nx, ny)) {
-        b.x = ewClamp(nx, 40, EW_WORLD_W - 40);
-        b.y = ewClamp(ny, 40, EW_WORLD_H - 40);
-      }
-      dx = world.player.x - b.x; dy = world.player.y - b.y;
-      d = Math.sqrt(dx * dx + dy * dy);
-      if (!b.hitDone && d < 42) {
-        b.hitDone = true;
-        ewTakeDamage(world, 8, b.x, b.y);
-        b.state = 'roam';
-        b.timer = ewRand(world.rng, 1.5, 3);
-        b.cooldown = 2;
-      } else if (b.timer <= 0) {
-        b.state = 'roam';
-        b.timer = ewRand(world.rng, 1.5, 3);
-        b.cooldown = 2;
-        if (!b.hitDone) world.boarsDodged += 1;
-      }
+function chSpawnPosNear(world, minD, maxD) {
+  var a = chRand(world.rng, 0, Math.PI * 2);
+  var d = chRand(world.rng, minD, maxD);
+  return {
+    x: chClamp(world.player.x + Math.cos(a) * d, 60, CH_WORLD_W - 60),
+    y: chClamp(world.player.y + Math.sin(a) * d, 60, CH_WORLD_H - 60)
+  };
+}
+
+function chEdgePos(world) {
+  var m = 80;
+  var side = chRandInt(world.rng, 0, 3);
+  if (side === 0) { return { x: chRand(world.rng, m, CH_WORLD_W - m), y: m }; }
+  if (side === 1) { return { x: chRand(world.rng, m, CH_WORLD_W - m), y: CH_WORLD_H - m }; }
+  if (side === 2) { return { x: m, y: chRand(world.rng, m, CH_WORLD_H - m) }; }
+  return { x: CH_WORLD_W - m, y: chRand(world.rng, m, CH_WORLD_H - m) };
+}
+
+function chSpawnNightCreatures(world) {
+  var day = world.day || 1;
+  var isNight = world.time >= CH_NIGHT_START;
+  var i;
+  if (isNight) {
+    var n = 2 + day;
+    for (i = 0; i < n; i++) {
+      var alpha = (day >= 3 && i === 0);
+      var pos = chSpawnPosNear(world, 420, 620);
+      world.wolves.push(chMakeWolf(world, pos.x, pos.y, alpha));
+    }
+    if (day >= 2) {
+      var wp = chSpawnPosNear(world, 380, 560);
+      world.wisps.push(chMakeWisp(world, wp.x, wp.y));
+    }
+  } else {
+    /* Daylight: keep 2 boars wandering. */
+    while (world.boars.length < 2) {
+      var bp = chSpawnPosNear(world, 350, 600);
+      world.boars.push(chMakeBoar(world, bp.x, bp.y));
+    }
+    /* Bear appears day 4+, max 1, near a map edge. */
+    if (day >= 4 && world.bears.length < 1) {
+      var edge = chEdgePos(world);
+      world.bears.push(chMakeBear(world, edge.x, edge.y));
     }
   }
 }
 
-/* ---- Gloomwolves ---- */
+/* Fire chSpawnNightCreatures once per day-phase. Called from chStepWolves
+   because builder A's chStepWorld never calls the spawner itself. */
+function chMaybeSpawnNightCreatures(world) {
+  var isNight = world.time >= CH_NIGHT_START;
+  var stamp = world.day + (isNight ? 'N' : 'D');
+  if (world.chSpawnStamp === stamp) { return; }
+  world.chSpawnStamp = stamp;
+  chSpawnNightCreatures(world);
+}
 
-function ewSpawnNightWolves(world) {
-  var n = 3, i, p, alpha;
-  for (i = 0; i < n; i++) {
-    p = ewSpawnPointAt(world, 700, 900);
-    world.wolves.push({
-      x: p.x, y: p.y, alpha: false, state: 'stalk',
-      biteCooldown: 0, lungeTimer: 0, lungeX: 0, lungeY: 0,
-      orbitDir: (i % 2 === 0) ? 1 : -1,
-      orbitPhase: ewRand(world.rng, 0, Math.PI * 2),
-      walkPhase: ewRand(world.rng, 0, 6), growlTimer: 0,
-      speed: 74
-    });
-  }
-  if (world.day >= 2) {
-    p = ewSpawnPointAt(world, 700, 900);
-    world.wolves.push({
-      x: p.x, y: p.y, alpha: true, state: 'stalk',
-      biteCooldown: 0, lungeTimer: 0, lungeX: 0, lungeY: 0,
-      orbitDir: 1, orbitPhase: ewRand(world.rng, 0, Math.PI * 2),
-      walkPhase: 0, growlTimer: 0, speed: 88
-    });
+function chKnockback(world, fromX, fromY, dist) {
+  var p = world.player;
+  var dx = p.x - fromX;
+  var dy = p.y - fromY;
+  var l = Math.sqrt(dx * dx + dy * dy) || 1;
+  p.x = chClamp(p.x + (dx / l) * dist, 30, CH_WORLD_W - 30);
+  p.y = chClamp(p.y + (dy / l) * dist, 30, CH_WORLD_H - 30);
+  p.tx = p.x;
+  p.ty = p.y;
+}
+
+function chHurtPlayer(world, dmg, fromX, fromY) {
+  world.health = Math.max(0, world.health - dmg);
+  world.player.hurtFlash = 1;
+  chKnockback(world, fromX, fromY, 30);
+  if (typeof chPlayHurt === 'function') { chPlayHurt(); }
+}
+
+/* A wolf driven off for good: +1 hide, counted as repelled. */
+function chRepelWolf(world, index, w) {
+  world.wolves.splice(index, 1);
+  world.stats.wolvesRepelled += 1;
+  world.inv.hide = (world.inv.hide || 0) + 1;
+  if (typeof chAddFloat === 'function') {
+    chAddFloat(world, w.x, w.y - 20, '+1 hide', '#e8c98a');
   }
 }
 
-function ewPlayerInFirelight(world) {
-  if (world.player.torch) return true;
-  var f = ewNearestCampfire(world, world.player.x, world.player.y, EW_CAMPFIRE_LIGHT);
-  return !!f;
-}
+function chStepWolves(world, dt) {
+  if (world.paused || world.over || world.victory) { return; }
+  if (!world.wolves) { world.wolves = []; }
+  chMaybeSpawnNightCreatures(world);
+  var p = world.player;
+  for (var i = world.wolves.length - 1; i >= 0; i--) {
+    var w = world.wolves[i];
+    w.walkPhase += dt * 8;
+    if (w.biteCooldown > 0) { w.biteCooldown -= dt; }
+    if (w.growlTimer > 0) { w.growlTimer -= dt; }
+    if (w.trapCooldown > 0) { w.trapCooldown -= dt; }
+    var d = chDist(w.x, w.y, p.x, p.y);
 
-function ewUpdateWolves(world, dt) {
-  var i, w, dx, dy, d, fire, fireDist, nx, ny, a, tx, ty, td;
-  for (i = world.wolves.length - 1; i >= 0; i--) {
-    w = world.wolves[i];
-    if (w.state === 'gone') { world.wolves.splice(i, 1); continue; }
-    if (w.biteCooldown > 0) w.biteCooldown -= dt;
-    if (w.growlTimer > 0) w.growlTimer -= dt;
-    dx = world.player.x - w.x; dy = world.player.y - w.y;
-    d = Math.sqrt(dx * dx + dy * dy) || 1;
-    fire = ewNearestCampfire(world, w.x, w.y, 100000);
-    fireDist = w.alpha ? EW_ALPHA_FIRE_DISTANCE : EW_WOLF_FIRE_DISTANCE;
+    /* Trap damage is owned by builder A's chStepWorld — see header.
+       Here we only handle a wolf that already fled (hp <= 0 is also
+       removed by world.js, so this branch only sees trap survivors). */
+    if (w.hp <= 0) { chRepelWolf(world, i, w); continue; }
 
-    if (!ewIsNight(world)) {
-      w.state = 'flee';
+    /* Light repels: a lit campfire or a lit torch within 90px. */
+    var nearFire = chNearestCampfire(world, w.x, w.y, 90);
+    var torchNear = p.torchLit && d < 90;
+    if ((nearFire && nearFire.lit) || torchNear) {
+      chRepelWolf(world, i, w);
+      continue;
     }
 
-    if (w.state === 'stalk') {
-      nx = w.x + (dx / d) * w.speed * dt;
-      ny = w.y + (dy / d) * w.speed * dt;
-      w.walkPhase += dt * 8;
-      if (d < 430) w.state = 'orbit';
-    } else if (w.state === 'orbit') {
-      w.orbitPhase += dt * 0.55 * w.orbitDir;
-      var radius = fireDist + 45;
-      var ox = world.player.x + Math.cos(w.orbitPhase) * radius;
-      var oy = world.player.y + Math.sin(w.orbitPhase) * radius;
-      var ex = ox - w.x, ey = oy - w.y;
-      var ed = Math.sqrt(ex * ex + ey * ey) || 1;
-      var sp = 58;
-      nx = w.x + (ex / ed) * sp * dt;
-      ny = w.y + (ey / ed) * sp * dt;
-      w.walkPhase += dt * 7;
-      if (!ewPlayerInFirelight(world) && d < 260 && w.biteCooldown <= 0 && !world.over) {
-        w.state = 'lunge';
-        w.lungeTimer = 0.45;
-        w.lungeX = world.player.x; w.lungeY = world.player.y;
-      } else if (d > 520) {
-        w.state = 'stalk';
-      }
-    } else if (w.state === 'lunge') {
-      w.lungeTimer -= dt;
-      w.walkPhase += dt * 20;
-      nx = w.x; ny = w.y;
-      if (w.lungeTimer <= 0) {
-        tx = w.lungeX - w.x; ty = w.lungeY - w.y;
-        td = Math.sqrt(tx * tx + ty * ty) || 1;
-        nx = w.x + (tx / td) * 430 * dt;
-        ny = w.y + (ty / td) * 430 * dt;
-        w.walkPhase += dt * 14;
-        var ndx = world.player.x - nx, ndy = world.player.y - ny;
-        var nd = Math.sqrt(ndx * ndx + ndy * ndy);
-        if (nd < 36 && w.biteCooldown <= 0) {
-          ewTakeDamage(world, w.alpha ? 14 : 9, w.x, w.y);
-          w.biteCooldown = 1.1;
-          w.state = 'orbit';
-          w.orbitPhase = Math.atan2(w.y - world.player.y, w.x - world.player.x);
-          nx = w.x + (w.x - world.player.x) * 0.12;
-          ny = w.y + (w.y - world.player.y) * 0.12;
-        } else if (td < 26) {
-          w.state = 'orbit';
-          w.orbitPhase = Math.atan2(w.y - world.player.y, w.x - world.player.x);
+    if (w.state === 'flee') {
+      var fx = w.x - p.x;
+      var fy = w.y - p.y;
+      var fl = Math.sqrt(fx * fx + fy * fy) || 1;
+      w.x += (fx / fl) * w.speed * 1.6 * dt;
+      w.y += (fy / fl) * w.speed * 1.6 * dt;
+      if (chDist(w.x, w.y, p.x, p.y) > 520) {
+        /* Ran off for good. */
+        world.wolves.splice(i, 1);
+        world.stats.wolvesRepelled += 1;
+        world.inv.hide = (world.inv.hide || 0) + 1;
+        if (typeof chAddFloat === 'function') {
+          chAddFloat(world, w.x, w.y - 20, '+1 hide', '#e8c98a');
         }
       }
-    } else if (w.state === 'flee') {
-      nx = w.x - (dx / d) * 150 * dt;
-      ny = w.y - (dy / d) * 150 * dt;
-      w.walkPhase += dt * 10;
-      if (d > 950) { w.state = 'gone'; continue; }
-    } else {
-      nx = w.x; ny = w.y;
+      continue;
     }
 
-    if (fire) {
-      var fdx = nx - fire.x, fdy = ny - fire.y;
-      var fd = Math.sqrt(fdx * fdx + fdy * fdy);
-      if (fd < fireDist && fd > 0.01) {
-        nx = fire.x + (fdx / fd) * fireDist;
-        ny = fire.y + (fdy / fd) * fireDist;
+    if (w.state === 'telegraph') {
+      w.lungeTimer -= dt;
+      if (w.lungeTimer <= 0) {
+        w.state = 'lunge';
+        w.lungeX = p.x;
+        w.lungeY = p.y;
+      }
+    } else if (w.state === 'lunge') {
+      var lx = w.lungeX - w.x;
+      var ly = w.lungeY - w.y;
+      var ll = Math.sqrt(lx * lx + ly * ly) || 1;
+      var step = w.speed * 3.2 * dt;
+      if (ll <= step) {
+        w.x = w.lungeX;
+        w.y = w.lungeY;
+        w.state = 'orbit';
+      } else {
+        w.x += (lx / ll) * step;
+        w.y += (ly / ll) * step;
+      }
+      if (chDist(w.x, w.y, p.x, p.y) < 34 && w.biteCooldown <= 0) {
+        chHurtPlayer(world, 8, w.x, w.y);
+        w.biteCooldown = 1.2;
+        w.state = 'orbit';
+      }
+    } else {
+      /* Orbit the player at ~140px until close enough to lunge. */
+      w.orbitPhase += dt * w.orbitDir * 0.9;
+      var tx = p.x + Math.cos(w.orbitPhase) * 140;
+      var ty = p.y + Math.sin(w.orbitPhase) * 140;
+      var ox = tx - w.x;
+      var oy = ty - w.y;
+      var ol = Math.sqrt(ox * ox + oy * oy) || 1;
+      w.x += (ox / ol) * w.speed * dt;
+      w.y += (oy / ol) * w.speed * dt;
+      if (d < 110 && w.biteCooldown <= 0) {
+        w.state = 'telegraph';
+        w.lungeTimer = 0.5;
+        if (typeof chAddFloat === 'function') {
+          chAddFloat(world, w.x, w.y - 20, '!', '#ff5a5a');
+        }
       }
     }
-    if (ewInPond(world, nx, ny)) {
-      var q = ewPushOutOfPond(world, nx, ny);
-      nx = q.x; ny = q.y;
-    }
-    w.x = ewClamp(nx, 40, EW_WORLD_W - 40);
-    w.y = ewClamp(ny, 40, EW_WORLD_H - 40);
+    w.x = chClamp(w.x, 20, CH_WORLD_W - 20);
+    w.y = chClamp(w.y, 20, CH_WORLD_H - 20);
   }
 }
 
-/* ---- Night wisps ---- */
-
-function ewSpawnNightWisps(world) {
-  var i, p;
-  for (i = 0; i < 2; i++) {
-    p = ewSpawnPointAt(world, 500, 700);
-    world.wisps.push({
-      x: p.x, y: p.y,
-      phase: ewRand(world.rng, 0, Math.PI * 2),
-      speed: 55, touchCooldown: 0
-    });
+function chStepWisps(world, dt) {
+  if (world.paused || world.over || world.victory) { return; }
+  if (!world.wisps) { world.wisps = []; }
+  /* Wisps only exist at night — banish any that are left in daylight. */
+  if (world.time < CH_NIGHT_START) {
+    if (world.wisps.length > 0) {
+      world.stats.wispsBanished += world.wisps.length;
+      world.wisps.length = 0;
+    }
+    return;
+  }
+  var p = world.player;
+  for (var i = world.wisps.length - 1; i >= 0; i--) {
+    var s = world.wisps[i];
+    s.phase += dt * 2;
+    if (s.touchCooldown > 0) { s.touchCooldown -= dt; }
+    var d = chDist(s.x, s.y, p.x, p.y);
+    var nearFire = chNearestCampfire(world, s.x, s.y, 110);
+    var litNear = (nearFire && nearFire.lit) || (p.torchLit && d < 110);
+    var mx;
+    var my;
+    if (litNear) {
+      mx = s.x - p.x;
+      my = s.y - p.y;
+    } else {
+      mx = p.x - s.x;
+      my = p.y - s.y;
+    }
+    var ml = Math.sqrt(mx * mx + my * my) || 1;
+    var sp = litNear ? s.speed * 1.4 : s.speed;
+    s.x += (mx / ml) * sp * dt + Math.cos(s.phase) * 14 * dt;
+    s.y += (my / ml) * sp * dt + Math.sin(s.phase) * 14 * dt;
+    if (chDist(s.x, s.y, p.x, p.y) < 30 && s.touchCooldown <= 0) {
+      world.warmth = Math.max(0, world.warmth - 6);
+      world.health = Math.max(0, world.health - 3);
+      p.hurtFlash = 1;
+      s.touchCooldown = 1;
+      if (typeof chPlayHurt === 'function') { chPlayHurt(); }
+      if (typeof chAddFloat === 'function') {
+        chAddFloat(world, p.x, p.y - 24, 'The cold bites!', '#9fd8ff');
+      }
+    }
+    s.x = chClamp(s.x, 20, CH_WORLD_W - 20);
+    s.y = chClamp(s.y, 20, CH_WORLD_H - 20);
   }
 }
 
-function ewUpdateWisps(world, dt) {
-  var i, s, dx, dy, d, speed, fire, fdx, fdy, fd;
-  for (i = 0; i < world.wisps.length; i++) {
-    s = world.wisps[i];
-    if (s.touchCooldown > 0) s.touchCooldown -= dt;
-    s.phase += dt * 2.2;
-    dx = world.player.x - s.x; dy = world.player.y - s.y;
-    d = Math.sqrt(dx * dx + dy * dy) || 1;
-    speed = (world.day >= 3) ? 70 : 55;
-    fire = ewNearestCampfire(world, s.x, s.y, EW_WISP_FIRE_DISTANCE);
-    var fleeing = !!fire;
-    var fx = 0, fy = 0;
-    if (fire) { fx = s.x - fire.x; fy = s.y - fire.y; }
-    if (world.player.torch && d < EW_TORCH_LIGHT) {
-      fleeing = true; fx = s.x - world.player.x; fy = s.y - world.player.y;
+function chStepBoars(world, dt) {
+  if (world.paused || world.over || world.victory) { return; }
+  if (!world.boars) { world.boars = []; }
+  /* Boars only in daylight — they bed down at night. */
+  if (world.time >= CH_NIGHT_START) {
+    world.boars.length = 0;
+    return;
+  }
+  var p = world.player;
+  for (var i = world.boars.length - 1; i >= 0; i--) {
+    var b = world.boars[i];
+    if (b.timer > 0) { b.timer -= dt; }
+    if (b.trapCooldown > 0) { b.trapCooldown -= dt; }
+    var d = chDist(b.x, b.y, p.x, p.y);
+
+    /* Traps (world.js only checks wolves): spikes 25, snare catches. */
+    if (b.trapCooldown <= 0) {
+      var caught = false;
+      for (var j = world.structures.length - 1; j >= 0; j--) {
+        var s = world.structures[j];
+        if (chDist(b.x, b.y, s.x, s.y) > 42) { continue; }
+        if (s.kind === 'spikes' && (s.charges || 0) > 0) {
+          s.charges -= 1;
+          b.hp -= 25;
+          b.trapCooldown = 1;
+          world.stats.trapsSprung += 1;
+          if (typeof chAddParticles === 'function') {
+            chAddParticles(world, b.x, b.y, 8, '#c9a25e');
+          }
+        } else if (s.kind === 'snare' && s.armed) {
+          s.armed = false;
+          world.structures.splice(j, 1);
+          b.hp = 0;
+          b.trapCooldown = 1;
+          world.stats.trapsSprung += 1;
+          caught = true;
+          if (typeof chAddParticles === 'function') {
+            chAddParticles(world, b.x, b.y, 8, '#b08954');
+          }
+        }
+        break;
+      }
+      if (b.hp <= 0) {
+        world.boars.splice(i, 1);
+        world.stats.boarsDodged += 1;
+        world.inv.hide = (world.inv.hide || 0) + 2;
+        if (typeof chAddFloat === 'function') {
+          chAddFloat(world, b.x, b.y - 20, caught ? 'Snare caught a boar! +2 hide' : '+2 hide', '#e8c98a');
+        }
+        continue;
+      }
     }
-    if (fleeing) {
-      var fl = Math.sqrt(fx * fx + fy * fy) || 1;
-      s.x += (fx / fl) * 90 * dt;
-      s.y += (fy / fl) * 90 * dt;
-    } else if (ewIsNight(world)) {
-      var bobX = Math.cos(s.phase) * 22;
-      var bobY = Math.sin(s.phase * 1.3) * 22;
-      var tx = world.player.x + bobX - s.x;
-      var ty = world.player.y + bobY - s.y;
-      var tl = Math.sqrt(tx * tx + ty * ty) || 1;
-      s.x += (tx / tl) * speed * dt;
-      s.y += (ty / tl) * speed * dt;
+
+    if (b.state === 'graze') {
+      b.x += b.dirX * 12 * dt;
+      b.y += b.dirY * 12 * dt;
+      if (b.timer <= 0) {
+        if (d < 320) {
+          b.state = 'telegraph';
+          b.timer = 0.6;
+          b.dirX = (p.x - b.x) / (d || 1);
+          b.dirY = (p.y - b.y) / (d || 1);
+          /* Aim point: where the player stood when the boar committed.
+             The dodge is judged against this fixed point, so sidestepping
+             during the telegraph is what saves the player. */
+          b.chargeX = p.x;
+          b.chargeY = p.y;
+          if (typeof chAddFloat === 'function') {
+            chAddFloat(world, b.x, b.y - 20, '!', '#ff5a5a');
+          }
+        } else {
+          b.timer = chRand(world.rng, 2, 4);
+          var a = chRand(world.rng, 0, Math.PI * 2);
+          b.dirX = Math.cos(a);
+          b.dirY = Math.sin(a);
+        }
+      }
+    } else if (b.state === 'telegraph') {
+      if (b.timer <= 0) {
+        b.state = 'charge';
+        b.timer = 2.5;
+      }
+    } else if (b.state === 'charge') {
+      b.x += b.dirX * 230 * dt;
+      b.y += b.dirY * 230 * dt;
+      var cx = (typeof b.chargeX === 'number' && (b.chargeX !== 0 || b.chargeY !== 0)) ? b.chargeX : p.x;
+      var cy = (typeof b.chargeY === 'number' && (b.chargeX !== 0 || b.chargeY !== 0)) ? b.chargeY : p.y;
+      var along = (b.x - cx) * b.dirX + (b.y - cy) * b.dirY;
+      if (chDist(b.x, b.y, p.x, p.y) < 36) {
+        chHurtPlayer(world, 10, b.x, b.y);
+        b.state = 'graze';
+        b.timer = chRand(world.rng, 2, 4);
+      } else if (along > 60) {
+        /* Charged past the player — dodged. The boar flees. */
+        world.boars.splice(i, 1);
+        world.stats.boarsDodged += 1;
+        world.inv.hide = (world.inv.hide || 0) + 2;
+        if (typeof chAddFloat === 'function') {
+          chAddFloat(world, b.x, b.y - 20, 'Dodged! +2 hide', '#e8c98a');
+        }
+        continue;
+      } else if (b.timer <= 0) {
+        b.state = 'graze';
+        b.timer = chRand(world.rng, 2, 4);
+      }
     }
-    s.x = ewClamp(s.x, 40, EW_WORLD_W - 40);
-    s.y = ewClamp(s.y, 40, EW_WORLD_H - 40);
-    dx = world.player.x - s.x; dy = world.player.y - s.y;
-    d = Math.sqrt(dx * dx + dy * dy);
-    if (d < 26 && s.touchCooldown <= 0 && !world.over && ewIsNight(world)) {
-      ewTakeDamage(world, EW_WISP_TOUCH_DAMAGE, s.x, s.y);
-      s.touchCooldown = 1.2;
+    b.x = chClamp(b.x, 20, CH_WORLD_W - 20);
+    b.y = chClamp(b.y, 20, CH_WORLD_H - 20);
+  }
+}
+
+function chStepBears(world, dt) {
+  if (world.paused || world.over || world.victory) { return; }
+  if (!world.bears) { world.bears = []; }
+  /* Bears only from day 4. */
+  if (world.day < 4) {
+    world.bears.length = 0;
+    return;
+  }
+  var p = world.player;
+  for (var i = world.bears.length - 1; i >= 0; i--) {
+    var b = world.bears[i];
+    if (b.timer > 0) { b.timer -= dt; }
+    if (b.trapCooldown > 0) { b.trapCooldown -= dt; }
+    var d = chDist(b.x, b.y, p.x, p.y);
+
+    /* Spikes hurt bears too (world.js only checks wolves): 40 damage. */
+    if (b.trapCooldown <= 0) {
+      for (var j = world.structures.length - 1; j >= 0; j--) {
+        var s = world.structures[j];
+        if (s.kind === 'spikes' && (s.charges || 0) > 0 &&
+            chDist(b.x, b.y, s.x, s.y) < 40) {
+          s.charges -= 1;
+          b.hp -= 40;
+          b.trapCooldown = 1;
+          world.stats.trapsSprung += 1;
+          if (typeof chAddParticles === 'function') {
+            chAddParticles(world, b.x, b.y, 10, '#c9a25e');
+          }
+          break;
+        }
+      }
     }
+    if (b.hp <= 0) {
+      world.bears.splice(i, 1);
+      world.stats.bearsScared += 1;
+      world.inv.hide = (world.inv.hide || 0) + 3;
+      if (typeof chAddFloat === 'function') {
+        chAddFloat(world, b.x, b.y - 20, 'Bear driven off! +3 hide', '#e8c98a');
+      }
+      continue;
+    }
+
+    /* Torch + lantern + a lit campfire nearby keeps the bear at bay. */
+    var nearFire = chNearestCampfire(world, p.x, p.y, 150);
+    if (p.torchLit && p.lantern && nearFire && nearFire.lit && d < 220) {
+      var ax = b.x - p.x;
+      var ay = b.y - p.y;
+      var al = Math.sqrt(ax * ax + ay * ay) || 1;
+      b.x += (ax / al) * b.speed * 1.2 * dt;
+      b.y += (ay / al) * b.speed * 1.2 * dt;
+      b.state = 'wander';
+    } else if (b.state === 'rear') {
+      if (b.timer <= 0) {
+        b.state = 'charge';
+        b.timer = 1.6;
+        b.dirX = (p.x - b.x) / (d || 1);
+        b.dirY = (p.y - b.y) / (d || 1);
+      }
+    } else if (b.state === 'charge') {
+      b.x += b.dirX * 170 * dt;
+      b.y += b.dirY * 170 * dt;
+      if (chDist(b.x, b.y, p.x, p.y) < 40) {
+        chHurtPlayer(world, 18, b.x, b.y);
+        b.state = 'wander';
+        b.timer = chRand(world.rng, 3, 5);
+      } else if (b.timer <= 0) {
+        b.state = 'wander';
+        b.timer = chRand(world.rng, 2, 4);
+      }
+    } else {
+      /* Wander; rear up if the player comes within 220px. */
+      if (b.timer <= 0) {
+        if (d < 220) {
+          b.state = 'rear';
+          b.timer = 0.8;
+          if (typeof chAddFloat === 'function') {
+            chAddFloat(world, b.x, b.y - 20, '!', '#ff5a5a');
+          }
+        } else {
+          var a = chRand(world.rng, 0, Math.PI * 2);
+          b.dirX = Math.cos(a);
+          b.dirY = Math.sin(a);
+          b.timer = chRand(world.rng, 3, 6);
+        }
+      }
+      b.x += (b.dirX || 0) * b.speed * dt;
+      b.y += (b.dirY || 0) * b.speed * dt;
+    }
+    b.x = chClamp(b.x, 20, CH_WORLD_W - 20);
+    b.y = chClamp(b.y, 20, CH_WORLD_H - 20);
   }
 }
