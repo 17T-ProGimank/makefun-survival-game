@@ -1,153 +1,200 @@
-// Emberwood — Survive the Hollow: hand-in program for the make.fun bounty
-// "Make the best survival game" (best-survival-game-20261130-2200).
+// Cinderhollow — Seven Days to the Beacon (round 3 hand-in program).
+// Node 22, standard library only. Stages game/ and screenshots/ from beside
+// this file into the output directory and writes dossier.json with the kit's
+// buildDossier. No network, no secrets, deterministic: the same inputs write
+// the same bytes on every run.
 //
-// It copies game/ and screenshots/ from beside this file into the output
-// directory and writes /output/dossier.json with buildDossier from
-// vendor/makefun-game.ts. Node 22 standard library only; no build step.
+//   node main.ts            (writes to $MAKEFUN_OUTPUT_DIR, default /output)
 //
-// Run it locally:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// The game sources live under ./game and the renders under ./screenshots;
+// builders A/B fill those in. This file only stages and dossiers them.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import {
-  buildDossier,
-  DOSSIER_MAX_BYTES,
-  DOSSIER_MAX_IMAGES,
-  DossierError,
-  GAME_PATH_MAX_BYTES,
-  INDEX_HTML_MAX_BYTES,
-} from './vendor/makefun-game.ts';
-import type { DossierCaps } from './vendor/makefun-game.ts';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier, DossierError } from './vendor/makefun-game.ts';
 
-const CAPS: DossierCaps = {
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+
+const CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
   game_max_bytes: 50331648,
   game_path_max_bytes: 1000,
-};
+} as const;
 
-const ROOT = new URL('.', import.meta.url).pathname;
-const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const INDEX_HTML_MAX_BYTES = 1024 * 1024;
+const SOURCE_MAX_BYTES = 163840; // same cap as text_max_bytes, used by the diagnostic
 
-/** Copy a directory tree (files only; symlinks are refused downstream). */
-function copyTree(src: string, dest: string): void {
-  mkdirSync(dest, { recursive: true });
-  cpSync(src, dest, { recursive: true, force: true });
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_MAGIC = [0xff, 0xd8, 0xff];
+
+function isPngOrJpeg(bytes: Buffer): boolean {
+  return (
+    PNG_MAGIC.every((b, i) => bytes[i] === b) ||
+    JPEG_MAGIC.every((b, i) => bytes[i] === b)
+  );
 }
 
-/** Walk a directory, calling fn for every entry (files and directories). */
-function walk(dir: string, rel: string, fn: (path: string, full: string) => void): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
-    const full = join(dir, entry.name);
-    fn(path, full);
-    if (entry.isDirectory()) walk(full, path, fn);
+function isSourceName(name: string): boolean {
+  return /\.(?:html|js|mjs|css|glsl|vert|frag|wgsl|json)$/i.test(name);
+}
+
+function isSourcePath(rel: string): boolean {
+  const segs = rel.split('/');
+  const base = segs[segs.length - 1] ?? '';
+  const dirs = segs.slice(0, -1);
+  if (dirs.includes('vendor')) return false;
+  if (/\.min\.(?:js|mjs|css)$/i.test(base)) return false;
+  return isSourceName(base);
+}
+
+/** Every file and directory under `dir`, relative POSIX paths, in code-unit order. */
+function walk(dir: string): { files: string[]; dirs: string[] } {
+  const files: string[] = [];
+  const dirs: string[] = [];
+  const stack: string[] = [''];
+  while (stack.length > 0) {
+    const rel = stack.pop()!;
+    const abs = rel === '' ? dir : join(dir, rel);
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      const p = rel === '' ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        dirs.push(p);
+        stack.push(p);
+      } else {
+        files.push(p);
+      }
+    }
   }
+  files.sort();
+  dirs.sort();
+  return { files, dirs };
 }
 
 /**
- * Check the staged output against every cap and rule buildDossier enforces
- * and return one line per broken item (empty when nothing is broken).
- * This runs when buildDossier refuses, so the failure names each cause
- * instead of only the first one the dossier builder hit.
+ * When buildDossier refuses, walk the staged output and print one line per
+ * broken cap/rule, then exit 1. Mirrors the caps buildDossier enforces so the
+ * report points at the real cause instead of the bare error message.
  */
-function listRefusals(outDir: string): string[] {
-  const bad: string[] = [];
-  const gameDir = join(outDir, 'game');
-  const shotsDir = join(outDir, 'screenshots');
-
-  if (!existsSync(gameDir) || !lstatSync(gameDir).isDirectory()) {
-    bad.push('game/: no such directory');
-    return bad;
-  }
-  let entries = 0;
-  let totalBytes = 0;
-  let sourceBytes = 0;
-  const SOURCE_EXT = new Set(['html', 'js', 'mjs', 'css', 'glsl', 'vert', 'frag', 'wgsl', 'json']);
-  walk(gameDir, '', (path, full) => {
-    entries++;
-    const bytes = Buffer.byteLength(path, 'utf8');
-    if (bytes > GAME_PATH_MAX_BYTES) {
-      bad.push(`game/${path}: path of ${bytes} bytes, over game_path_max_bytes ${GAME_PATH_MAX_BYTES}`);
-    }
-    const st = lstatSync(full);
-    if (st.isFile()) {
-      totalBytes += st.size;
-      const ext = path.split('.').pop()?.toLowerCase() ?? '';
-      if (SOURCE_EXT.has(ext) && !path.includes('vendor/') && !/\.min\.(js|mjs|css)$/i.test(path)) {
-        sourceBytes += st.size;
-      }
-    } else if (!st.isDirectory()) {
-      bad.push(`game/${path}: a symbolic link or special file`);
-    }
-  });
-  if (entries > 993) bad.push(`game/: ${entries} files and directories, over game_max_files 993`);
-  if (totalBytes > 50331648) bad.push(`game/: ${totalBytes} bytes, over game_max_bytes 50331648`);
-  const indexHtml = join(gameDir, 'index.html');
-  if (!existsSync(indexHtml)) {
-    bad.push('game/index.html: no such file');
-  } else if (statSync(indexHtml).size > INDEX_HTML_MAX_BYTES) {
-    bad.push(`game/index.html: ${statSync(indexHtml).size} bytes, over INDEX_HTML_MAX_BYTES ${INDEX_HTML_MAX_BYTES}`);
-  }
-  if (sourceBytes > CAPS.text_max_bytes) {
-    bad.push(`sources total ${sourceBytes} bytes, over text_max_bytes ${CAPS.text_max_bytes} (buildDossier truncates the text)`);
-  }
-
-  if (!existsSync(shotsDir) || !lstatSync(shotsDir).isDirectory()) {
-    bad.push('screenshots/: no such directory');
+function listRefusals(outDir: string, err: unknown): void {
+  const reasons: string[] = [];
+  if (err instanceof DossierError) {
+    reasons.push(`dossier error: ${err.message}`);
+  } else if (err instanceof Error) {
+    reasons.push(`unexpected error: ${err.message}`);
   } else {
-    const images = readdirSync(shotsDir).filter((n) => !n.startsWith('.'));
-    if (images.length === 0) bad.push('screenshots/: holds no image');
-    if (images.length > 4) bad.push(`screenshots/: ${images.length} images, over screenshots.max 4`);
-    if (images.length > DOSSIER_MAX_IMAGES) {
-      bad.push(`screenshots/: ${images.length} images, over DOSSIER_MAX_IMAGES ${DOSSIER_MAX_IMAGES}`);
+    reasons.push(`unexpected error: ${String(err)}`);
+  }
+
+  const gameDir = join(outDir, 'game');
+  if (!existsSync(gameDir)) {
+    reasons.push('game/: missing (a game directory with index.html at its root is required)');
+  } else if (!lstatSync(gameDir).isDirectory()) {
+    reasons.push('game/: not a directory');
+  } else {
+    const { files, dirs } = walk(gameDir);
+    const entries = files.length + dirs.length;
+    if (entries > CAPS.game_max_files) {
+      reasons.push(`game/: ${entries} entries, over the ${CAPS.game_max_files} allowed (game_max_files)`);
     }
-    for (const name of images) {
-      const full = join(shotsDir, name);
-      if (!lstatSync(full).isFile()) {
-        bad.push(`screenshots/${name}: not a file`);
+    let totalBytes = 0;
+    let sourceBytes = 0;
+    for (const f of files) {
+      const abs = join(gameDir, f);
+      const st = lstatSync(abs);
+      if (!st.isFile()) {
+        reasons.push(`game/${f}: not a plain file (symbolic links and special files are refused)`);
         continue;
       }
-      const bytes = readFileSync(full);
-      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50;
-      const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-      if (!isPng && !isJpeg) bad.push(`screenshots/${name}: neither PNG nor JPEG`);
-      if (bytes.length > 262144) {
-        bad.push(`screenshots/${name}: ${bytes.length} bytes, over screenshots.max_bytes 262144`);
+      totalBytes += st.size;
+      if (Buffer.byteLength(f, 'utf8') > CAPS.game_path_max_bytes) {
+        reasons.push(`game/${f}: path of ${Buffer.byteLength(f, 'utf8')} bytes, over the ${CAPS.game_path_max_bytes} allowed (game_path_max_bytes)`);
+      }
+      if (isSourcePath(f)) sourceBytes += st.size;
+    }
+    if (totalBytes > CAPS.game_max_bytes) {
+      reasons.push(`game/: ${totalBytes} bytes total, over the ${CAPS.game_max_bytes} allowed (game_max_bytes)`);
+    }
+    const index = join(gameDir, 'index.html');
+    if (!existsSync(index)) {
+      reasons.push('game/index.html: missing');
+    } else if (statSync(index).size > INDEX_HTML_MAX_BYTES) {
+      reasons.push(`game/index.html: ${statSync(index).size} bytes, over the ${INDEX_HTML_MAX_BYTES} allowed`);
+    }
+    if (sourceBytes > SOURCE_MAX_BYTES) {
+      reasons.push(`sources: ${sourceBytes} bytes of source, over the ${CAPS.text_max_bytes} text cap`);
+    }
+  }
+
+  const shotsDir = join(outDir, 'screenshots');
+  if (!existsSync(shotsDir)) {
+    reasons.push('screenshots/: missing (3 or 4 PNG or JPEG renders are required)');
+  } else if (!lstatSync(shotsDir).isDirectory()) {
+    reasons.push('screenshots/: not a directory');
+  } else {
+    const names = readdirSync(shotsDir)
+      .filter((n) => !n.startsWith('.'))
+      .sort();
+    if (names.length === 0) {
+      reasons.push('screenshots/: no images (3 or 4 PNG or JPEG renders are required)');
+    }
+    if (names.length > CAPS.screenshots.max) {
+      reasons.push(`screenshots/: ${names.length} images, over the ${CAPS.screenshots.max} allowed`);
+    }
+    for (const name of names) {
+      const abs = join(shotsDir, name);
+      const st = lstatSync(abs);
+      if (!st.isFile()) {
+        reasons.push(`screenshots/${name}: not a plain file`);
+        continue;
+      }
+      if (st.size > CAPS.screenshots.max_bytes) {
+        reasons.push(`screenshots/${name}: ${st.size} bytes, over the ${CAPS.screenshots.max_bytes} allowed per image`);
+      }
+      const bytes = readFileSync(abs);
+      if (!isPngOrJpeg(bytes)) {
+        reasons.push(`screenshots/${name}: not a PNG or JPEG image`);
       }
     }
   }
-  return bad;
+
+  for (const line of reasons) console.error(line);
 }
 
 function main(): void {
-  mkdirSync(OUT_DIR, { recursive: true });
-  copyTree(join(ROOT, 'game'), join(OUT_DIR, 'game'));
-  if (existsSync(join(ROOT, 'screenshots'))) {
-    copyTree(join(ROOT, 'screenshots'), join(OUT_DIR, 'screenshots'));
+  const srcGame = join(HERE, 'game');
+  const srcShots = join(HERE, 'screenshots');
+  if (!existsSync(srcGame) || !lstatSync(srcGame).isDirectory()) {
+    console.error('game/: missing beside main.ts — nothing to hand in');
+    process.exit(1);
   }
+
+  mkdirSync(OUT, { recursive: true });
+  const outGame = join(OUT, 'game');
+  const outShots = join(OUT, 'screenshots');
+  rmSync(outGame, { recursive: true, force: true });
+  rmSync(outShots, { recursive: true, force: true });
+  cpSync(srcGame, outGame, { recursive: true, dereference: false });
+  if (existsSync(srcShots)) {
+    cpSync(srcShots, outShots, { recursive: true, dereference: false });
+  } else {
+    mkdirSync(outShots, { recursive: true });
+  }
+
+  let dossier: Uint8Array;
   try {
-    const dossier = buildDossier(OUT_DIR, CAPS);
-    if (dossier.length > DOSSIER_MAX_BYTES) {
-      throw new DossierError(`dossier: ${dossier.length} bytes, over DOSSIER_MAX_BYTES ${DOSSIER_MAX_BYTES}`);
-    }
-    writeFileSync(join(OUT_DIR, 'dossier.json'), dossier);
-    console.log(`dossier written: ${join(OUT_DIR, 'dossier.json')} (${dossier.length} bytes)`);
+    dossier = buildDossier(OUT, CAPS);
   } catch (err) {
-    if (err instanceof DossierError) {
-      console.error(`DossierError: ${err.message}`);
-      const refusals = listRefusals(OUT_DIR);
-      if (refusals.length === 0) {
-        console.error('(no further broken cap or rule found by the walk)');
-      } else {
-        for (const line of refusals) console.error(`refused: ${line}`);
-      }
-      process.exit(1);
-    }
-    throw err;
+    listRefusals(OUT, err);
+    process.exit(1);
   }
+
+  const dossierPath = join(OUT, 'dossier.json');
+  writeFileSync(dossierPath, dossier);
+  console.log(`dossier written: ${dossierPath} (${dossier.length} bytes)`);
 }
 
 main();

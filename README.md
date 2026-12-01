@@ -1,53 +1,70 @@
-# Emberwood — Survive the Hollow
+# Cinderhollow — Seven Days to the Beacon
 
 [![make.fun bounty](https://make.fun/badge/best-survival-game-20261130-2200.svg)](https://make.fun/c/best-survival-game-20261130-2200)
-[![rank](https://make.fun/badge/best-survival-game-20261130-2200/17T-ProGimank/makefun-survival-game/rank.svg)](https://make.fun/c/best-survival-game-20261130-2200)
-[![reward](https://make.fun/badge/best-survival-game-20261130-2200/17T-ProGimank/makefun-survival-game/reward.svg)](https://make.fun/c/best-survival-game-20261130-2200)
+[![make.fun rank](https://make.fun/badge/best-survival-game-20261130-2200/17T-ProGimank/makefun-survival-game/rank.svg)](https://make.fun/c/best-survival-game-20261130-2200)
+[![make.fun reward](https://make.fun/badge/best-survival-game-20261130-2200/17T-ProGimank/makefun-survival-game/reward.svg)](https://make.fun/c/best-survival-game-20261130-2200)
 
-An entry for the make.fun bounty [Make the best survival game](https://make.fun/bounty/best-survival-game-20261130-2200).
-Play it with the referral link: https://make.fun/r/m4psg5rh (referral code `m4psg5rh`).
+[Bounty: Make the best survival game](https://make.fun/bounty/best-survival-game-20261130-2200) · [make.fun](https://make.fun/r/m4psg5rh) (referral code `m4psg5rh`)
+
+You wake in a hollow of ash and cinder, seven days from rescue. A beacon
+tower waits on the far ridge — if you can stay alive long enough to light it,
+you go home. Every day the hollow gets colder, hungrier, and less forgiving.
 
 ## The game
 
-You are Wren, a forager in the Hollow. Gather wood, stone and food by
-day, build a campfire before dark, and keep the gloomwolves out of the
-firelight. Survive to the dawn of Day 5 to become Master of the Hollow.
+Survive a 7-day arc and light the rescue beacon in the endgame. Four meters
+run the whole time — health, hunger, thirst, and warmth — and each one can
+kill you on its own. Forage, hunt, fish, craft, and shelter through ashfall,
+blizzards, rain, and fog, while 5 creature variants prowl the dark: wolves,
+the Ash Alpha, a bear, and more. Random world events (a supply cache, a
+wandering trader, a sudden storm) break up every run, and 5 missions give
+each day a goal beyond just staying alive.
 
-What is new in round 2:
+- **17 recipes** — tools, traps, food, and shelter, from a stone axe and a
+  fishing rod to a campfire, a snare, and the beacon itself.
+- **Fishing** — craft a rod, find water, and pull meals out of the river when
+  the woods run dry.
+- **Weather** — ash, blizzard, rain, and fog change visibility, warmth, and
+  what you can gather.
+- **Creatures** — 5 variants with their own behavior: wolves that hunt in
+  pairs, the Ash Alpha that stalks the night, a bear that owns the north
+  ridge, and two more that you will meet soon enough.
+- **Missions** — 5 missions that chain through the week and teach the systems
+  one at a time, ending at the beacon.
 
-- **Missions** — three named goals with a live HUD panel: kindle the
-  first fire, raise a roof, outlast the first night (25 score each).
-- **Herb resource** — a sixth gatherable node, picked for the new
-  **healing salve** recipe (+30 health at once).
-- **Spike trap** — a seventh recipe: wooden spikes at your feet that deal
-  25 damage to any wolf that steps on them (3 charges, then they break).
-- **Wisps** — a third creature. Pale night spirits drift toward you from
-  night 2 onward, flee torch and campfire light, and vanish at dawn.
-- **Victory screen** — surviving five dawns now ends the game with a
-  proper win and the full stats box.
-- **Denser world** — 120 trees, 38 rocks, 36 bushes, 26 mushrooms,
-  30 ferns, 24 herbs, 650 grass tufts, 90 flowers and 40 fireflies across
-  a 2600x1800 Hollow, with a bigger player, bigger creatures, and a
-  brighter night (the night overlay is rgba(11,16,38,0.80), so the world
-  still reads after dark).
+## What is new in round 3
 
-See [METHODOLOGY.md](METHODOLOGY.md) for the model: day length, hunger
-math, the score formula with a worked example, wolf/wisp/spike numbers,
-spawn rules and shot staging.
+Round 2 was *Emberwood — Survive the Hollow*. Round 3 is a different game
+built on the same bones:
+
+- **7 days instead of 5**, with a real endgame: light the rescue beacon and
+  win, instead of simply outlasting the clock.
+- **Thirst and warmth meters** join health and hunger — water and fire are
+  now survival problems, not scenery.
+- **17 recipes instead of 7**, including the fishing rod, snares, and the
+  beacon itself.
+- **Fishing** — a whole new food source with its own spot, tool, and rhythm.
+- **5 creatures instead of 3**, including the Ash Alpha wolf and the bear.
+- **Weather** — ash, blizzard, rain, and fog, each with its own effect on the
+  world.
+- **Random world events** — caches, traders, and storms that keep no two runs
+  the same.
+- **A denser world** — more to find, gather, and fight over in every corner
+  of the hollow.
 
 ## Controls
 
-- **WASD / arrows** — move
-- **Click** — walk to a spot / gather a nearby node
-- **E** — gather (swing the axe at the nearest node)
-- **Q** — eat the best food you carry
-- **1–7** — craft (campfire, lean-to, stone axe, torch, cooked meal,
-  spike trap, healing salve)
-- **C** — open / close the crafting book
+- **WASD / arrow keys** — move
+- **Click** — walk to a spot / gather what is there
+- **E** — gather
+- **Q** — eat
+- **F** — drink
+- **1–9, 0** — craft
+- **C** — crafting book
 - **P / Esc** — pause
-- **M** — mute / unmute
-- **R** — wander again after game over or victory
-- **Enter / click** — begin from the title screen
+- **M** — mute
+- **R** — restart
+- **Enter / click** — begin
 
 ## Play it
 
@@ -55,20 +72,7 @@ spawn rules and shot staging.
 node serve.ts
 ```
 
-Then open http://127.0.0.1:8080/ in a browser. No build step, no
-dependencies — plain static files under `game/`, Node 22 standard
-library only.
+Then open <http://127.0.0.1:8080/> in a desktop browser. No install, no
+network — the game runs entirely offline from `game/`.
 
-## Hand-in
-
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-```
-
-`main.ts` copies `game/` and `screenshots/` into the output directory
-and writes `dossier.json` (see `shots.json` for the four staged shots):
-
-1. `1-day.jpg` — `?shot=day`
-2. `2-night.jpg` — `?shot=night`
-3. `3-craft.jpg` — `?shot=craft`
-4. `4-end.jpg` — `?shot=end`
+See [METHODOLOGY.md](METHODOLOGY.md) for how the game was built and measured.
